@@ -1,0 +1,175 @@
+import { Injectable, Logger } from '@nestjs/common';
+import type { Alert } from '../generated/prisma/client.js';
+import { WatchcatConfigService } from '../config/config.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import type { AlertInput, AlertSeverity, Notification, Notifier } from './alert.types.js';
+import { DiscordNotifier } from './notifiers/discord.notifier.js';
+import { SlackNotifier } from './notifiers/slack.notifier.js';
+
+@Injectable()
+export class AlertsService {
+  private readonly logger = new Logger(AlertsService.name);
+  private readonly notifiers: Notifier[] = [];
+
+  constructor(
+    private readonly config: WatchcatConfigService,
+    private readonly prisma: PrismaService,
+  ) {
+    const { slack, discord } = config.alerts;
+    if (slack) this.notifiers.push(new SlackNotifier(slack.webhookUrl));
+    if (discord) this.notifiers.push(new DiscordNotifier(discord.webhookUrl));
+
+    if (this.notifiers.length === 0) {
+      this.logger.warn(
+        'No alert channel configured — alerts will be recorded and shown in the dashboard, ' +
+          'but nothing will be sent. Set SLACK_WEBHOOK_URL or DISCORD_WEBHOOK_URL.',
+      );
+    } else {
+      this.logger.log(`Alert channels: ${this.notifiers.map((n) => n.name).join(', ')}`);
+    }
+  }
+
+  get channels(): string[] {
+    return this.notifiers.map((n) => n.name);
+  }
+
+  /**
+   * Records that a condition is firing, and notifies if this is news.
+   *
+   * It is news when (a) the condition was not already firing, (b) its `state` changed — the
+   * situation escalated — or (c) `cooldownMinutes` has passed since the last notification.
+   * Everything else updates the stored row silently so the dashboard stays current.
+   */
+  async raise(input: AlertInput): Promise<void> {
+    const existing = await this.prisma.alert.findFirst({
+      where: { fingerprint: input.fingerprint, resolvedAt: null },
+      orderBy: { id: 'desc' },
+    });
+
+    if (!existing) {
+      const created = await this.prisma.alert.create({
+        data: {
+          kind: input.kind,
+          targetKey: input.targetKey,
+          severity: input.severity,
+          title: input.title,
+          message: input.message,
+          fingerprint: input.fingerprint,
+          state: input.state ?? null,
+        },
+      });
+      await this.deliver(created);
+      return;
+    }
+
+    const stateChanged = (existing.state ?? null) !== (input.state ?? null);
+    const cooldownMs = this.config.alerts.cooldownMinutes * 60_000;
+    const dueForRepeat =
+      cooldownMs > 0 &&
+      existing.notifiedAt !== null &&
+      Date.now() - existing.notifiedAt.getTime() >= cooldownMs;
+
+    const updated = await this.prisma.alert.update({
+      where: { id: existing.id },
+      data: {
+        severity: input.severity,
+        title: input.title,
+        message: input.message,
+        state: input.state ?? null,
+      },
+    });
+
+    // notifiedAt === null means the previous delivery attempt failed; retry it.
+    if (stateChanged || dueForRepeat || existing.notifiedAt === null) {
+      await this.deliver(updated);
+    }
+  }
+
+  /** Marks a condition as no longer firing, and sends a recovery notice if it was announced. */
+  async resolve(fingerprint: string, recoveryMessage?: string): Promise<void> {
+    const existing = await this.prisma.alert.findFirst({
+      where: { fingerprint, resolvedAt: null },
+      orderBy: { id: 'desc' },
+    });
+    if (!existing) return;
+
+    await this.prisma.alert.updateMany({
+      where: { fingerprint, resolvedAt: null },
+      data: { resolvedAt: new Date() },
+    });
+
+    if (existing.notifiedAt && this.config.alerts.notifyRecovery) {
+      await this.send({
+        severity: 'info',
+        kind: existing.kind as Notification['kind'],
+        targetKey: existing.targetKey,
+        title: `Resolved: ${existing.title}`,
+        message: recoveryMessage ?? 'Back to normal.',
+        at: new Date(),
+      });
+    }
+  }
+
+  /** Resolves every unresolved alert for a kind/target whose fingerprint is not in `keep`. */
+  async resolveOthers(kind: string, targetKey: string, keep: string[]): Promise<void> {
+    const stale = await this.prisma.alert.findMany({
+      where: { kind, targetKey, resolvedAt: null, fingerprint: { notIn: keep } },
+    });
+    for (const alert of stale) {
+      await this.resolve(alert.fingerprint, 'Condition no longer applies.');
+    }
+  }
+
+  /** Sends a one-off message without recording an incident. Used by the "test alert" button. */
+  async sendTest(): Promise<{ channels: string[] }> {
+    await this.send({
+      severity: 'info',
+      kind: 'container',
+      targetKey: 'watchcat',
+      title: 'Test alert from watchcat',
+      message: 'If you can read this, your webhook is wired up correctly. No action needed.',
+      at: new Date(),
+    });
+    return { channels: this.channels };
+  }
+
+  private async deliver(alert: Alert): Promise<void> {
+    const delivered = await this.send({
+      severity: alert.severity as AlertSeverity,
+      kind: alert.kind as Notification['kind'],
+      targetKey: alert.targetKey,
+      title: alert.title,
+      message: alert.message,
+      at: alert.createdAt,
+    });
+
+    if (delivered) {
+      await this.prisma.alert.update({
+        where: { id: alert.id },
+        data: { notifiedAt: new Date() },
+      });
+    }
+  }
+
+  /** Returns true when at least one channel accepted the message (or none are configured). */
+  private async send(notification: Notification): Promise<boolean> {
+    if (this.notifiers.length === 0) return true;
+
+    const results = await Promise.allSettled(
+      this.notifiers.map((notifier) => notifier.send(notification)),
+    );
+
+    let anySucceeded = false;
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        anySucceeded = true;
+      } else {
+        this.logger.error(
+          `${this.notifiers[index].name} delivery failed: ${String(result.reason)}`,
+        );
+      }
+    });
+
+    return anySucceeded;
+  }
+}

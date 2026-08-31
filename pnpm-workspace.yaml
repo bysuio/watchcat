@@ -1,0 +1,13 @@
+packages:
+  - 'apps/*'
+
+# pnpm 10 blocks package lifecycle scripts by default. These need theirs: better-sqlite3
+# fetches its prebuilt native binding, the rest install platform-specific binaries.
+onlyBuiltDependencies:
+  - '@biomejs/biome'
+  - '@prisma/client'
+  - '@prisma/engines'
+  - better-sqlite3
+  - esbuild
+  - prisma
+  - unrs-resolver

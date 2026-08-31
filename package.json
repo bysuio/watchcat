@@ -1,0 +1,30 @@
+{
+  "name": "watchcat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted monitoring for on-premise servers: SSL expiry, Docker container health, and per-container request traffic.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@10.14.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"./apps/*\" dev",
+    "build": "pnpm --filter @watchcat/api build && pnpm --filter @watchcat/web build",
+    "lint": "pnpm --filter @watchcat/api lint && pnpm --filter @watchcat/web lint",
+    "test": "pnpm --filter @watchcat/api test",
+    "db:push": "pnpm --filter @watchcat/api db:push"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@biomejs/biome",
+      "@prisma/client",
+      "@prisma/engines",
+      "better-sqlite3",
+      "esbuild",
+      "prisma",
+      "sharp",
+      "unrs-resolver"
+    ]
+  }
+}

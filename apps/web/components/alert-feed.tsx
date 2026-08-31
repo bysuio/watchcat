@@ -1,0 +1,93 @@
+'use client';
+
+import { BellRing, Send } from 'lucide-react';
+import { useState } from 'react';
+import { type Alert, post, usePoll } from '@/lib/api';
+import { formatSince } from '@/lib/utils';
+import { Badge, type Tone } from './ui/badge';
+import { Button } from './ui/button';
+import { Card, CardHeader, Empty } from './ui/card';
+
+const SEVERITY_TONE: Record<Alert['severity'], Tone> = {
+  critical: 'critical',
+  warning: 'warning',
+  info: 'good',
+};
+
+export function AlertFeed() {
+  const { data, refresh } = usePoll<{ items: Alert[]; activeCount: number; channels: string[] }>(
+    '/api/alerts?limit=40',
+    10_000,
+  );
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState<string | null>(null);
+
+  async function sendTest() {
+    setSending(true);
+    try {
+      await post('/api/alerts/test');
+      setSent('Test alert sent.');
+      refresh();
+    } catch (error) {
+      setSent(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+      setTimeout(() => setSent(null), 5_000);
+    }
+  }
+
+  const items = data?.items ?? [];
+  const channels = data?.channels ?? [];
+
+  return (
+    <Card>
+      <CardHeader
+        title="Alerts"
+        subtitle={
+          channels.length > 0 ? (
+            `Notifying ${channels.join(' and ')}`
+          ) : (
+            <span className="text-warning">
+              No channel configured — alerts are recorded but not sent
+            </span>
+          )
+        }
+        action={
+          <div className="flex items-center gap-2">
+            {sent ? <span className="text-xs text-ink-muted">{sent}</span> : null}
+            <Button onClick={sendTest} disabled={sending || channels.length === 0}>
+              <Send aria-hidden className="size-3.5" />
+              Test alert
+            </Button>
+          </div>
+        }
+      />
+      {items.length === 0 ? (
+        <Empty>
+          <BellRing aria-hidden className="mx-auto mb-2 size-5 opacity-40" />
+          Nothing has fired yet.
+        </Empty>
+      ) : (
+        <ul className="divide-y divide-hairline/60">
+          {items.map((alert) => (
+            <li key={alert.id} className="flex gap-3 px-4 py-3">
+              <Badge tone={alert.resolvedAt ? 'good' : SEVERITY_TONE[alert.severity]}>
+                {alert.resolvedAt ? 'resolved' : alert.severity}
+              </Badge>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-ink">{alert.title}</p>
+                <p className="mt-0.5 line-clamp-2 text-xs whitespace-pre-line text-ink-2">
+                  {alert.message}
+                </p>
+                <p className="mt-1 text-xs text-ink-muted">
+                  {alert.kind} · {alert.targetKey} · {formatSince(alert.createdAt)}
+                  {alert.notifiedAt ? '' : ' · not delivered'}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}

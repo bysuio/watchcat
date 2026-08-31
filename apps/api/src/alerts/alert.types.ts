@@ -1,0 +1,38 @@
+export type AlertKind = 'ssl' | 'container' | 'traffic';
+export type AlertSeverity = 'critical' | 'warning' | 'info';
+
+export interface AlertInput {
+  kind: AlertKind;
+  /** Human-readable identity of the thing being watched, e.g. `api.example.com:443`. */
+  targetKey: string;
+  severity: Exclude<AlertSeverity, 'info'>;
+  title: string;
+  message: string;
+  /** Stable id of the *condition*. Two raises with the same fingerprint are the same incident. */
+  fingerprint: string;
+  /** Sub-state of the condition. A change re-notifies immediately. */
+  state?: string;
+}
+
+export interface Notification {
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  targetKey: string;
+  kind: AlertKind;
+  at: Date;
+}
+
+export interface Notifier {
+  readonly name: string;
+  send(notification: Notification): Promise<void>;
+}
+
+export const SEVERITY_STYLE: Record<
+  AlertSeverity,
+  { emoji: string; hex: string; decimal: number; label: string }
+> = {
+  critical: { emoji: '🔴', hex: '#d92d20', decimal: 0xd92d20, label: 'CRITICAL' },
+  warning: { emoji: '🟠', hex: '#f79009', decimal: 0xf79009, label: 'WARNING' },
+  info: { emoji: '🟢', hex: '#12b76a', decimal: 0x12b76a, label: 'RESOLVED' },
+};

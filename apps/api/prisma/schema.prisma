@@ -1,0 +1,111 @@
+// Watchcat data model.
+//
+// SQLite is used deliberately: the whole point of this tool is that it starts with one
+// `docker compose up`, and a separate database container would undo that. Write volume is a
+// few dozen rows per minute. Switching to MySQL/Postgres later only needs a provider change
+// plus a fresh migration.
+
+generator client {
+  // Prisma 7's ESM-capable generator. The legacy `prisma-client-js` output is CommonJS, which
+  // an ESM package (NestJS 12 is ESM-only) cannot named-import.
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+  runtime      = "nodejs"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+/// Latest TLS certificate state for one host:port. One row per target, upserted on each check.
+model CertStatus {
+  id        Int       @id @default(autoincrement())
+  host      String
+  port      Int       @default(443)
+  ok        Boolean   @default(false)
+  issuer    String?
+  subject   String?
+  altNames  String?
+  notBefore DateTime?
+  notAfter  DateTime?
+  daysLeft  Int?
+  error     String?
+  checkedAt DateTime  @default(now())
+
+  @@unique([host, port])
+}
+
+/// Latest observed state for one Docker container.
+///
+/// Keyed by *name*, not container id: `docker compose up` replaces a container with a new id but
+/// the same name, and treating that as "the old one vanished" would alert on every deploy.
+model ContainerStatus {
+  id           Int       @id @default(autoincrement())
+  name         String    @unique
+  containerId  String
+  image        String
+  /// running | exited | restarting | paused | created | missing
+  state        String
+  /// healthy | unhealthy | starting | none
+  health       String    @default("none")
+  ok           Boolean   @default(true)
+  startedAt    DateTime?
+  restartCount Int       @default(0)
+  /// Consecutive bad polls. Alerts fire once this reaches docker.failuresBeforeAlert.
+  failStreak   Int       @default(0)
+  checkedAt    DateTime  @default(now())
+}
+
+/// A state transition worth showing in the UI (running -> exited, healthy -> unhealthy, ...).
+model ContainerEvent {
+  id          Int      @id @default(autoincrement())
+  containerId String
+  name        String
+  from        String
+  to          String
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+/// One minute of nginx access-log traffic for one configured target.
+model TrafficBucket {
+  id          Int      @id @default(autoincrement())
+  target      String
+  bucketStart DateTime
+  requests    Int      @default(0)
+  s2xx        Int      @default(0)
+  s3xx        Int      @default(0)
+  s4xx        Int      @default(0)
+  s5xx        Int      @default(0)
+  bytes       Float    @default(0)
+  avgMs       Float    @default(0)
+  p95Ms       Float    @default(0)
+  maxMs       Float    @default(0)
+
+  @@unique([target, bucketStart])
+  @@index([bucketStart])
+}
+
+/// An alert that was raised. `fingerprint` is what de-duplicates: while a row with the same
+/// fingerprint is unresolved, the same condition never notifies twice.
+model Alert {
+  id          Int       @id @default(autoincrement())
+  kind        String
+  targetKey   String
+  severity    String
+  title       String
+  message     String
+  fingerprint String
+  /// Sub-state of the same condition (e.g. the SSL day-band, or "exited" vs "unhealthy").
+  /// A change here re-notifies immediately: the situation escalated, it is not a repeat.
+  state       String?
+  createdAt   DateTime  @default(now())
+  notifiedAt  DateTime?
+  resolvedAt  DateTime?
+
+  @@index([createdAt])
+  @@index([fingerprint, resolvedAt])
+  @@index([kind, targetKey])
+}

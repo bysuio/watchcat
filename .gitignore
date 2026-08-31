@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.next/
+out/
+*.log
+.env
+.env.local
+watchcat.yml
+data/
+*.db
+apps/api/src/generated/
+*.db-journal
+.DS_Store

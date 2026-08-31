@@ -1,0 +1,91 @@
+# watchcat configuration.
+#
+#   cp watchcat.example.yml watchcat.yml
+#
+# Every section is optional and every key has a default, so you can delete anything you do not
+# need. `${VAR}` is replaced from the environment (and from .env via docker compose); a variable
+# that is not set makes its key disappear, which is how an unset SLACK_WEBHOOK_URL simply means
+# "no Slack". Restart watchcat to reload this file.
+
+alerts:
+  slack:
+    webhookUrl: ${SLACK_WEBHOOK_URL}
+  discord:
+    webhookUrl: ${DISCORD_WEBHOOK_URL}
+  # A condition that keeps firing is re-announced at most this often. 0 = announce once only.
+  cooldownMinutes: 30
+  # Send a follow-up when something goes back to normal.
+  notifyRecovery: true
+
+# ---------------------------------------------------------------------------
+# TLS certificate expiry
+# ---------------------------------------------------------------------------
+ssl:
+  enabled: true
+  # When to check, as a cron expression, in `timezone`. Default: 09:00 daily.
+  schedule: '0 9 * * *'
+  timezone: UTC
+  # Warn as each threshold is crossed. Crossing a tighter one alerts again; staying inside the
+  # same band does not. Your "one week before" is the 7.
+  warnDays: [30, 14, 7, 3, 1]
+  # At or below this many days the alert is raised as critical rather than warning.
+  criticalDays: 3
+  targets:
+    - shop.example.com
+    - api.example.com
+    # A non-standard port, and an explicit SNI name when it differs from the host you dial.
+    - host: internal.example.com
+      port: 8443
+    - host: 10.0.0.20
+      port: 443
+      serverName: mail.example.com
+
+# ---------------------------------------------------------------------------
+# Docker container health
+# ---------------------------------------------------------------------------
+docker:
+  enabled: true
+  socketPath: /var/run/docker.sock
+  intervalSeconds: 30
+  # Container names, `*` allowed. Excludes win over includes.
+  include: ['*']
+  exclude: ['watchcat-*']
+  # Consecutive bad polls before alerting. 2 rides out an ordinary restart.
+  failuresBeforeAlert: 2
+  # Set false to also alert on running containers that define no HEALTHCHECK.
+  treatNoHealthcheckAsOk: true
+
+# ---------------------------------------------------------------------------
+# Request counting from the nginx access log
+# ---------------------------------------------------------------------------
+# Requires the JSON log_format from docs/nginx.md. `format: combined` works without touching
+# your nginx config, but stock combined carries no host, upstream or request time — so targets
+# can then only be matched by pathPrefix, and latency is unavailable.
+traffic:
+  enabled: false
+  accessLogPath: /logs/watchcat.log
+  format: json
+  retentionDays: 30
+  # Requests matching no target are counted under `_unmatched` so nothing disappears silently.
+  captureUnmatched: true
+  targets:
+    # A target matches a request if ANY of its rules match.
+    - name: shop-web
+      hosts: ['shop.example.com', 'www.shop.example.com']
+
+    - name: shop-api
+      # $upstream_addr as nginx logs it — the container's address:port behind proxy_pass.
+      upstreams: ['172.18.0.4:3000']
+      alerts:
+        # Alert when 5xx exceeds this share of a one-minute bucket...
+        errorRatePercent: 5
+        # ...but only once the minute has this many requests, so one failed request at 03:00
+        # is not a 100% error rate.
+        minRequests: 20
+        # Alert on a traffic spike.
+        maxRequestsPerMinute: 3000
+        # Alert when a target that normally gets traffic goes completely silent.
+        noTrafficMinutes: 15
+
+    - name: admin
+      pathPrefix: ['/admin', '/internal']

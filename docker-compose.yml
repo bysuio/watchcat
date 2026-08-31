@@ -1,0 +1,48 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: watchcat-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      # Container health: read-only access to the Docker API.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Your configuration.
+      - ./watchcat.yml:/etc/watchcat/watchcat.yml:ro
+      # The SQLite database. Delete this directory to start over.
+      - watchcat-data:/data
+      # Request counting: point this at the directory holding your nginx access log.
+      # Change the left-hand side if your logs live elsewhere.
+      - /var/log/nginx:/logs:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: watchcat-web
+    restart: unless-stopped
+    environment:
+      # The dashboard proxies /api/* here, so only this one port is published.
+      WATCHCAT_API_URL: http://api:4000
+    ports:
+      - '${WATCHCAT_PORT:-8080}:3000'
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  watchcat-data:

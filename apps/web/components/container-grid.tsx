@@ -4,6 +4,7 @@ import { RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { type ContainerStatus, del, post, usePoll } from '@/lib/api';
 import { formatSince, formatUptime } from '@/lib/utils';
+import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardHeader, Empty } from './ui/card';
@@ -23,20 +24,29 @@ export function ContainerGrid() {
     10_000,
   );
   const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
   async function pollNow() {
     setBusy(true);
+    setFailure(null);
     try {
       await post('/api/containers/poll');
       refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
     } finally {
       setBusy(false);
     }
   }
 
   async function forget(name: string) {
-    await del(`/api/containers/${encodeURIComponent(name)}`);
-    refresh();
+    setFailure(null);
+    try {
+      await del(`/api/containers/${encodeURIComponent(name)}`);
+      refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
+    }
   }
 
   const items = data?.items ?? [];
@@ -47,10 +57,13 @@ export function ContainerGrid() {
         title="Containers"
         subtitle={`Last polled ${formatSince(data?.lastRunAt)}`}
         action={
-          <Button onClick={pollNow} disabled={busy}>
-            <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
-            {busy ? 'Polling' : 'Poll now'}
-          </Button>
+          <div className="flex items-center gap-2">
+            <ActionError message={failure} />
+            <Button onClick={pollNow} disabled={busy}>
+              <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+              {busy ? 'Polling' : 'Poll now'}
+            </Button>
+          </div>
         }
       />
       {items.length === 0 ? (

@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { type CertStatus, post, usePoll } from '@/lib/api';
 import { formatDate, formatSince } from '@/lib/utils';
+import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardHeader, Empty } from './ui/card';
@@ -34,12 +35,16 @@ export function CertTable() {
     30_000,
   );
   const [checking, setChecking] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
   async function checkNow() {
     setChecking(true);
+    setFailure(null);
     try {
       await post('/api/ssl/check');
       refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
     } finally {
       setChecking(false);
     }
@@ -53,10 +58,13 @@ export function CertTable() {
         title="TLS certificates"
         subtitle={`Last checked ${formatSince(data?.lastRunAt)}`}
         action={
-          <Button onClick={checkNow} disabled={checking}>
-            <RefreshCw aria-hidden className={checking ? 'size-3.5 animate-spin' : 'size-3.5'} />
-            {checking ? 'Checking' : 'Check now'}
-          </Button>
+          <div className="flex items-center gap-2">
+            <ActionError message={failure} />
+            <Button onClick={checkNow} disabled={checking}>
+              <RefreshCw aria-hidden className={checking ? 'size-3.5 animate-spin' : 'size-3.5'} />
+              {checking ? 'Checking' : 'Check now'}
+            </Button>
+          </div>
         }
       />
       {items.length === 0 ? (

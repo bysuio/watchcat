@@ -4,6 +4,7 @@ import { BellRing, Send } from 'lucide-react';
 import { useState } from 'react';
 import { type Alert, post, usePoll } from '@/lib/api';
 import { formatSince } from '@/lib/utils';
+import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardHeader, Empty } from './ui/card';
@@ -21,18 +22,21 @@ export function AlertFeed() {
   );
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
 
   async function sendTest() {
     setSending(true);
+    setSent(null);
+    setFailure(null);
     try {
       await post('/api/alerts/test');
       setSent('Test alert sent.');
-      refresh();
-    } catch (error) {
-      setSent(error instanceof Error ? error.message : String(error));
+      setTimeout(() => setSent(null), 5_000);
+    } catch (cause) {
+      setFailure(messageOf(cause));
     } finally {
       setSending(false);
-      setTimeout(() => setSent(null), 5_000);
+      refresh();
     }
   }
 
@@ -54,7 +58,8 @@ export function AlertFeed() {
         }
         action={
           <div className="flex items-center gap-2">
-            {sent ? <span className="text-xs text-ink-muted">{sent}</span> : null}
+            {sent ? <span className="text-xs text-good">{sent}</span> : null}
+            <ActionError message={failure} />
             <Button onClick={sendTest} disabled={sending || channels.length === 0}>
               <Send aria-hidden className="size-3.5" />
               Test alert

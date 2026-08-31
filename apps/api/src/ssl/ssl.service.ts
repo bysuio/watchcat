@@ -72,7 +72,13 @@ export class SslService implements OnModuleInit {
     return { running: this.running, lastRunAt: this.lastRunAt };
   }
 
-  /** Checks every configured certificate. Concurrent calls are collapsed into one run. */
+  /**
+   * Checks every configured certificate. Concurrent calls are collapsed into one run.
+   *
+   * Never rejects: both callers are fire-and-forget (`void this.runAll()` from the cron tick and
+   * the boot timer), so a throw here — an upsert losing a race with the traffic flush for the
+   * SQLite write lock, say — would surface as an unhandled rejection and take the process down.
+   */
   async runAll(): Promise<void> {
     if (this.running) {
       this.logger.debug('SSL check already in progress, skipping this trigger.');
@@ -83,9 +89,20 @@ export class SslService implements OnModuleInit {
     try {
       const targets = this.config.ssl.targets;
       for (let i = 0; i < targets.length; i += CONCURRENCY) {
-        await Promise.all(targets.slice(i, i + CONCURRENCY).map((t) => this.checkOne(t)));
+        const batch = targets.slice(i, i + CONCURRENCY);
+        const results = await Promise.allSettled(batch.map((target) => this.checkOne(target)));
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') {
+            this.logger.error(
+              `Certificate check for ${batch[index].host}:${batch[index].port} failed: ` +
+                String(result.reason),
+            );
+          }
+        });
       }
       this.lastRunAt = new Date();
+    } catch (error) {
+      this.logger.error(`SSL check run failed: ${String(error)}`);
     } finally {
       this.running = false;
     }

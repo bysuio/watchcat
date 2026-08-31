@@ -80,21 +80,30 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       // A failed poll means we are blind, which is worse than any single unhealthy container.
       this.logger.error(`Docker poll failed: ${String(error)}`);
-      await this.alerts.raise({
-        kind: 'container',
-        targetKey: '_daemon',
-        severity: 'critical',
-        title: 'Cannot reach the Docker daemon',
-        message:
-          `watchcat could not talk to \`${this.config.docker.socketPath}\`, so container ` +
-          `health is not being monitored right now.\nReason: ${String(error)}\n\n` +
-          'Check that the socket is mounted into the watchcat container and readable.',
-        fingerprint: DAEMON_FINGERPRINT,
-        state: 'unreachable',
-      });
+      // Raising the alert writes to SQLite, which is itself likely to fail when the host is
+      // unhealthy enough to break the Docker poll. `poll()` is called as `void this.poll()`
+      // from the interval, so letting that reject would kill the process.
+      await this.raiseDaemonAlert(error).catch((cause) =>
+        this.logger.error(`Could not record the Docker daemon alert: ${String(cause)}`),
+      );
     } finally {
       this.running = false;
     }
+  }
+
+  private async raiseDaemonAlert(error: unknown): Promise<void> {
+    await this.alerts.raise({
+      kind: 'container',
+      targetKey: '_daemon',
+      severity: 'critical',
+      title: 'Cannot reach the Docker daemon',
+      message:
+        `watchcat could not talk to \`${this.config.docker.socketPath}\`, so container ` +
+        `health is not being monitored right now.\nReason: ${String(error)}\n\n` +
+        'Check that the socket is mounted into the watchcat container and readable.',
+      fingerprint: DAEMON_FINGERPRINT,
+      state: 'unreachable',
+    });
   }
 
   private async observe(): Promise<Observation[]> {
@@ -192,6 +201,14 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     }
 
     const fingerprint = `container:${observation.name}:unhealthy`;
+
+    // A container observed at all is by definition not missing any more. Recreating a container
+    // (`docker compose up --force-recreate`) can be caught mid-swap by a poll, and without this
+    // the "has disappeared" alert would stay critical forever while the grid shows it healthy.
+    await this.alerts.resolve(
+      `container:${observation.name}:missing`,
+      `\`${observation.name}\` is present again (${after}).`,
+    );
 
     if (observation.ok) {
       await this.alerts.resolve(

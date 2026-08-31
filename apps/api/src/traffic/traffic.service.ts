@@ -13,7 +13,17 @@ const FLUSH_MS = 15_000;
 /** Latency samples kept per target per minute. Plenty for a stable p95, bounded in memory. */
 const LATENCY_SAMPLE_CAP = 2_000;
 /** Log lines dated further than this from now are ignored as clock skew or a replayed file. */
-const MAX_CLOCK_SKEW_MS = 2 * 60 * MINUTE_MS * 60;
+const MAX_CLOCK_SKEW_MS = 2 * 60 * MINUTE_MS;
+/**
+ * How long a finished minute stays in memory after its alert rules have run.
+ *
+ * Its database row holds absolute values, so a line arriving after the accumulator was dropped
+ * would start a fresh one and overwrite the real total with just the stragglers. Keeping the
+ * accumulator around lets late lines merge into it instead. Both nginx buffered logging
+ * (`access_log ... buffer=32k flush=5s`) and the tailer's own poll interval deliver lines a few
+ * seconds after the fact, so this is the normal case, not an edge case.
+ */
+const EVICTION_GRACE_MINUTES = 2;
 export const UNMATCHED_TARGET = '_unmatched';
 
 interface Accumulator {
@@ -27,6 +37,8 @@ interface Accumulator {
   maxMs: number;
   latencyCount: number;
   latencies: number[];
+  /** Set once this minute's alert rules have run, so a late line cannot re-trigger them. */
+  evaluated: boolean;
 }
 
 interface Matcher {
@@ -49,6 +61,7 @@ function emptyAccumulator(): Accumulator {
     maxMs: 0,
     latencyCount: 0,
     latencies: [],
+    evaluated: false,
   };
 }
 
@@ -60,13 +73,15 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
   private parser: LogParser = createParser('json');
   private tailer: LogTailer | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
-  private flushing = false;
+  private flushInFlight: Promise<void> | null = null;
+  private evictionHorizon = 0;
   private formatWarningIssued = false;
 
   private readonly stats = {
     linesRead: 0,
     linesParsed: 0,
     linesUnmatched: 0,
+    linesTooLate: 0,
     lastLineAt: null as Date | null,
     tailing: false,
   };
@@ -118,6 +133,8 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
   async onModuleDestroy(): Promise<void> {
     this.tailer?.stop();
     if (this.flushTimer) clearInterval(this.flushTimer);
+    await this.flush();
+    // The first await may have joined a run that started before the final lines were read.
     await this.flush();
   }
 
@@ -216,6 +233,10 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
   private accumulate(target: string, entry: AccessLogEntry): void {
     const bucketMs = Math.floor(entry.at.getTime() / MINUTE_MS) * MINUTE_MS;
     if (Math.abs(bucketMs - Date.now()) > MAX_CLOCK_SKEW_MS) return;
+    if (bucketMs < this.evictionHorizon) {
+      this.stats.linesTooLate += 1;
+      return;
+    }
 
     let minutes = this.buckets.get(target);
     if (!minutes) {
@@ -251,35 +272,50 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Writes every in-memory minute to the database, then finalises the minutes that are over:
-   * their alert rules are evaluated once and the accumulator is dropped.
+   * Writes every in-memory minute to the database, runs the alert rules for minutes that have
+   * just ended, and evicts accumulators once they are old enough that no more lines can arrive.
    *
    * The current, still-filling minute is written too, so the dashboard is live rather than
    * always a minute behind.
+   *
+   * Concurrent callers join the run in progress rather than skipping, so an awaited `flush()`
+   * on shutdown always reflects a completed write.
    */
-  async flush(): Promise<void> {
-    if (this.flushing) return;
-    this.flushing = true;
+  flush(): Promise<void> {
+    this.flushInFlight ??= this.runFlush().finally(() => {
+      this.flushInFlight = null;
+    });
+    return this.flushInFlight;
+  }
 
+  private async runFlush(): Promise<void> {
     try {
       const currentMinute = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+      const evictBefore = currentMinute - EVICTION_GRACE_MINUTES * MINUTE_MS;
 
       for (const [target, minutes] of this.buckets) {
         for (const [bucketMs, acc] of minutes) {
           await this.persist(target, bucketMs, acc);
-          if (bucketMs < currentMinute) {
+
+          // Rules run once, on the first flush after the minute ends. A late line merges into
+          // the same accumulator and updates the stored row, but must not re-fire or resolve.
+          if (bucketMs < currentMinute && !acc.evaluated) {
+            acc.evaluated = true;
             await this.evaluateCompletedMinute(target, acc);
-            minutes.delete(bucketMs);
           }
+
+          if (bucketMs < evictBefore) minutes.delete(bucketMs);
         }
         if (minutes.size === 0) this.buckets.delete(target);
       }
 
+      // Past this point a line's accumulator is gone, so accepting it would overwrite the
+      // stored total with only the stragglers.
+      this.evictionHorizon = evictBefore;
+
       await this.evaluateSilence();
     } catch (error) {
       this.logger.error(`Traffic flush failed: ${String(error)}`);
-    } finally {
-      this.flushing = false;
     }
   }
 

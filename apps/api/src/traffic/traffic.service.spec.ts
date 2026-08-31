@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AlertsService } from '../alerts/alerts.service.js';
+import type { WatchcatConfigService } from '../config/config.service.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
+import { TrafficService } from './traffic.service.js';
+
+const MINUTE_MS = 60_000;
+/** 2026-08-31T00:10:00Z — an exact minute boundary, so bucket maths is easy to read. */
+const T0 = Date.UTC(2026, 7, 31, 0, 10, 0);
+
+interface Row {
+  requests: number;
+  s5xx: number;
+}
+
+function makeDeps() {
+  const rows = new Map<string, Row>();
+
+  const prisma = {
+    trafficBucket: {
+      upsert: vi.fn(async ({ where, create, update }: never) => {
+        const args = { where, create, update } as unknown as {
+          where: { target_bucketStart: { target: string; bucketStart: Date } };
+          create: Row;
+          update: Row;
+        };
+        const key = `${args.where.target_bucketStart.target}@${args.where.target_bucketStart.bucketStart.getTime()}`;
+        rows.set(key, { ...(rows.has(key) ? args.update : args.create) });
+      }),
+      aggregate: vi.fn(async () => ({ _sum: { requests: 0 } })),
+      count: vi.fn(async () => 0),
+    },
+  } as unknown as PrismaService;
+
+  const alerts = {
+    raise: vi.fn(async () => undefined),
+    resolve: vi.fn(async () => undefined),
+    resolveOthers: vi.fn(async () => undefined),
+  } as unknown as AlertsService;
+
+  const config = {
+    traffic: {
+      enabled: true,
+      accessLogPath: '/dev/null',
+      format: 'json' as const,
+      retentionDays: 30,
+      captureUnmatched: false,
+      targets: [
+        {
+          name: 'api',
+          hosts: ['api.example.com'],
+          upstreams: [],
+          pathPrefix: [],
+          alerts: { errorRatePercent: 5, minRequests: 10 },
+        },
+      ],
+    },
+  } as unknown as WatchcatConfigService;
+
+  return { prisma, alerts, config, rows };
+}
+
+/** Feeds a line straight into the parser/matcher path, bypassing the file tailer. */
+function feed(service: TrafficService, at: number, status: number): void {
+  const line = JSON.stringify({
+    time: new Date(at).toISOString(),
+    host: 'api.example.com',
+    method: 'GET',
+    uri: '/v1/ping',
+    status: String(status),
+    bytes: '100',
+    rt: '0.010',
+    upstream: '-',
+  });
+  (service as unknown as { onLine(line: string): void }).onLine(line);
+}
+
+describe('TrafficService bucket lifecycle', () => {
+  let deps: ReturnType<typeof makeDeps>;
+  let service: TrafficService;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(T0 + 30_000);
+    deps = makeDeps();
+    service = new TrafficService(deps.config, deps.prisma, deps.alerts);
+    // Wire the matchers without starting a real file tailer.
+    (service as unknown as { matchers: unknown }).matchers = [
+      {
+        name: 'api',
+        hosts: [/^api\.example\.com$/],
+        upstreams: [],
+        pathPrefix: [],
+        config: deps.config.traffic.targets[0],
+      },
+    ];
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Only the two counters these tests care about; the row carries latency fields too. */
+  const rowFor = (minute: number) => {
+    const row = deps.rows.get(`api@${minute}`);
+    return row && { requests: row.requests, s5xx: row.s5xx };
+  };
+
+  it('does not let a late log line overwrite a finished minute', async () => {
+    for (let i = 0; i < 500; i += 1) feed(service, T0 + 1_000, 200);
+    for (let i = 0; i < 40; i += 1) feed(service, T0 + 1_000, 502);
+
+    vi.setSystemTime(T0 + MINUTE_MS + 1_000);
+    await service.flush();
+    expect(rowFor(T0)).toEqual({ requests: 540, s5xx: 40 });
+
+    // nginx flushed its log buffer a few seconds after the minute closed.
+    feed(service, T0 + 2_000, 200);
+    feed(service, T0 + 2_000, 502);
+    await service.flush();
+
+    expect(rowFor(T0)).toEqual({ requests: 542, s5xx: 41 });
+  });
+
+  it('evaluates a minute exactly once, so a late line cannot resolve a firing alert', async () => {
+    for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 502);
+
+    vi.setSystemTime(T0 + MINUTE_MS + 1_000);
+    await service.flush();
+    expect(deps.alerts.raise).toHaveBeenCalledTimes(1);
+
+    // One late 200 would put a fresh accumulator at 0% errors and resolve the incident.
+    feed(service, T0 + 2_000, 200);
+    await service.flush();
+
+    expect(deps.alerts.raise).toHaveBeenCalledTimes(1);
+    expect(deps.alerts.resolve).not.toHaveBeenCalled();
+  });
+
+  it('drops lines for a minute that has aged out, rather than resurrecting its bucket', async () => {
+    for (let i = 0; i < 100; i += 1) feed(service, T0 + 1_000, 200);
+
+    vi.setSystemTime(T0 + MINUTE_MS + 1_000);
+    await service.flush();
+
+    // Well past the eviction grace window.
+    vi.setSystemTime(T0 + 10 * MINUTE_MS);
+    await service.flush();
+
+    feed(service, T0 + 2_000, 200);
+    await service.flush();
+
+    expect(rowFor(T0)).toEqual({ requests: 100, s5xx: 0 });
+  });
+
+  it('keeps writing the minute that is still filling', async () => {
+    feed(service, T0 + 1_000, 200);
+    await service.flush();
+    expect(rowFor(T0)).toEqual({ requests: 1, s5xx: 0 });
+
+    feed(service, T0 + 2_000, 200);
+    await service.flush();
+    expect(rowFor(T0)).toEqual({ requests: 2, s5xx: 0 });
+    expect(deps.alerts.raise).not.toHaveBeenCalled();
+  });
+});

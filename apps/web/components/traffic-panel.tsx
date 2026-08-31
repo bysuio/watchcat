@@ -35,6 +35,15 @@ const ALL = '__all__';
 
 const AXIS = { stroke: 'var(--axis)', fontSize: 11, tickLine: false } as const;
 
+/**
+ * Entry animations are off on every series.
+ *
+ * The panel re-polls every 15s, and Recharts replays its draw-in on each new dataset — a
+ * monitoring dashboard that redraws itself four times a minute is distracting rather than
+ * lively, and the motion carries no information about the data.
+ */
+const NO_ANIMATION = { isAnimationActive: false } as const;
+
 function formatClock(t: number, stepMinutes: number): string {
   const date = new Date(t);
   const hh = String(date.getHours()).padStart(2, '0');
@@ -226,6 +235,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                   }
                 />
                 <Area
+                  {...NO_ANIMATION}
                   type="monotone"
                   dataKey="requests"
                   stroke="var(--series-1)"
@@ -283,6 +293,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                     />
                     {/* The surface-coloured stroke is the 2px gap between stacked segments. */}
                     <Bar
+                      {...NO_ANIMATION}
                       dataKey="s4xx"
                       stackId="errors"
                       fill="var(--serious)"
@@ -290,6 +301,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                       strokeWidth={2}
                     />
                     <Bar
+                      {...NO_ANIMATION}
                       dataKey="s5xx"
                       stackId="errors"
                       fill="var(--critical)"
@@ -320,7 +332,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                     tickFormatter={(t: number) => formatClock(t, step)}
                     minTickGap={40}
                   />
-                  <YAxis {...AXIS} axisLine={false} width={44} />
+                  <YAxis {...AXIS} axisLine={false} width={52} />
                   <Tooltip
                     cursor={{ stroke: 'var(--axis)', strokeWidth: 1 }}
                     content={
@@ -333,6 +345,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                     }
                   />
                   <Line
+                    {...NO_ANIMATION}
                     type="monotone"
                     dataKey="p95Ms"
                     stroke="var(--series-1)"

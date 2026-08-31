@@ -1,22 +1,69 @@
-# watchcat
+<h1 align="center">watchcat</h1>
 
-Self-hosted monitoring for a single on-premise server. It watches three things and tells you
-when one of them breaks:
+<p align="center">
+  <strong>Self-hosted monitoring for one on-premise server.</strong><br>
+  TLS expiry, Docker container health, and per-container request counts — in one container, from one YAML file.
+</p>
 
-- **TLS certificate expiry** — warns as each threshold is crossed (7 days by default, and 30/14/3/1)
-- **Docker container health** — `HEALTHCHECK` status, stopped containers, containers that vanish
-- **Request counts per container** — read from the nginx access log, with 4xx/5xx and p95 latency
+<p align="center">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-blue.svg"></a>
+  <img alt="Node 20+" src="https://img.shields.io/badge/node-%E2%89%A520-339933?logo=node.js&logoColor=white">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white">
+</p>
 
-Alerts go to Slack and/or Discord. There is a dashboard, but you are not expected to sit and
-watch it.
+<p align="center">
+  <img alt="watchcat dashboard showing certificate expiry, container health, and request traffic" src="docs/images/dashboard.png" width="100%">
+</p>
 
-> Not a Prometheus replacement. No agents, no exporters, no scrape config, no time-series
-> database. One `docker compose up`, one YAML file, one SQLite file.
+---
 
-## Setup
+## Why
+
+Most server monitoring is built for fleets. If you run **one box** — a VPS, an office server, a
+rack in a closet — Prometheus plus Grafana plus Alertmanager plus exporters is four services and
+a weekend to answer three questions:
+
+1. Is a certificate about to expire?
+2. Did a container die or go unhealthy?
+3. How much traffic is each service actually getting, and is any of it failing?
+
+watchcat answers exactly those three and stops. One `docker compose up`, one `watchcat.yml`, one
+SQLite file. No agents, no exporters, no scrape config, no query language.
+
+## What it watches
+
+### TLS certificate expiry
+
+Connects to each host you list and reports the leaf certificate. Warns as each threshold is
+crossed — 14, **7**, 3, 1 days out of the box, and the shipped example adds 30.
+
+Validation is **reported, not enforced**: an expired certificate would abort a strict handshake,
+and its expiry date is precisely what you need to see. A chain that fails to validate for some
+other reason (self-signed, missing intermediate) raises a separate "not trusted" alert.
+
+### Docker container health
+
+Polls the Docker socket every 30 seconds for `HEALTHCHECK` status, stopped containers, and
+containers that disappear entirely.
+
+Containers are tracked by **name, not id** — `docker compose up` replacing a container is a
+deploy, not an incident. An unhealthy container has to fail two consecutive polls before it
+alerts, so an ordinary restart stays quiet. If watchcat cannot reach the socket at all, that
+raises its own critical alert: being blind is worse than any single unhealthy container.
+
+### Request counts per container
+
+Reads the access log nginx already writes. watchcat is **not** in the request path, so it cannot
+take your site down, and there is nothing to fail over.
+
+Requests are matched to targets by `Host`, by upstream address, or by path prefix, then
+aggregated into one-minute buckets with 4xx/5xx counts and p95 latency. Optional rules alert on
+error rate, volume spikes, and a target that normally receives traffic going silent.
+
+## Quick start
 
 ```bash
-git clone https://github.com/YOUR_ORG/watchcat.git
+git clone https://github.com/your-org/watchcat.git
 cd watchcat
 
 cp watchcat.example.yml watchcat.yml   # what to watch
@@ -36,19 +83,18 @@ SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
 DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 ```
 
-- **Slack** — create an app, enable Incoming Webhooks, add one to a channel, copy the URL.
+- **Slack** — create an app → Incoming Webhooks → add one to a channel → copy the URL.
 - **Discord** — channel → Edit Channel → Integrations → Webhooks → New Webhook → Copy URL.
 
-Press **Test alert** in the dashboard to confirm it works before you rely on it.
+Press **Test alert** in the dashboard to confirm delivery *before* you depend on it.
 
-With no webhook set, watchcat still records everything and shows it in the dashboard — it just
-cannot reach you.
+With no webhook configured, watchcat still records everything and shows it in the dashboard — it
+just cannot reach you, and says so at startup.
 
 ### 2. What to watch
 
-Edit `watchcat.yml`:
-
 ```yaml
+# watchcat.yml
 ssl:
   warnDays: [30, 14, 7, 3, 1]
   targets:
@@ -60,15 +106,14 @@ docker:
   exclude: ['watchcat-*']
 ```
 
-That is enough for certificates and container health. Restart to apply:
-`docker compose restart api`.
+That covers certificates and container health. Apply with `docker compose restart api`.
 
-### 3. Request counts (optional)
+### 3. Request counts — optional
 
-This one needs a line in your nginx config, because watchcat reads the log nginx writes rather
-than sitting in the request path. Full instructions: **[docs/nginx.md](docs/nginx.md)**.
+This one needs a line in your nginx config, because watchcat reads the log rather than proxying
+traffic. Full instructions: **[docs/nginx.md](docs/nginx.md)**.
 
-Short version — add to the `http { }` block:
+Add to the `http { }` block:
 
 ```nginx
 log_format watchcat escape=json
@@ -78,7 +123,7 @@ log_format watchcat escape=json
 access_log /var/log/nginx/watchcat.log watchcat;
 ```
 
-then `nginx -t && nginx -s reload`, and in `watchcat.yml`:
+Reload with `nginx -t && nginx -s reload`, then:
 
 ```yaml
 traffic:
@@ -95,57 +140,128 @@ traffic:
         minRequests: 20
 ```
 
-If your nginx logs live somewhere other than `/var/log/nginx`, change that path in
-`docker-compose.yml`.
+If your nginx logs live outside `/var/log/nginx`, change that mount in `docker-compose.yml`.
 
-You can also run with stock `combined` and no nginx changes at all — you lose host/upstream
-matching and latency, but keep request counts. See the docs.
+You can also run against stock `combined` with **no nginx changes at all** — you lose host and
+upstream matching and latency, but keep request counts. See the docs.
 
 ## How it decides to bother you
 
-An alert is tied to a **condition**, not to a check. A condition that is still true does not
-re-notify every 30 seconds; a condition that gets *worse* notifies immediately.
+An alert is tied to a **condition**, not to a check. This is the part most homegrown monitoring
+gets wrong, so it is worth stating plainly:
 
-- Certificate at 14 days → one alert. Still 14 days tomorrow → silence. Drops to 7 → new alert.
-- Container unhealthy → alerted after 2 consecutive bad polls, so an ordinary restart is not an
-  incident. Recovers → a recovery notice.
-- 5xx rate above the threshold → alerted once, then at most once per `cooldownMinutes`.
+| Situation | What happens |
+|---|---|
+| Condition fires for the first time | Notified immediately |
+| Still firing, nothing changed | Silent until `cooldownMinutes` (default 30) |
+| Still firing, but **worse** — 14 days left → 7, `running` → `exited` | Notified immediately; escalation is news, not a repeat |
+| Stops firing | Resolved, with a recovery notice if the original was announced |
 
-Details in [docs/configuration.md](docs/configuration.md).
+So a certificate quietly counting down does not page you daily, but crossing each threshold does.
+A container flapping through a restart does not alert at all.
 
-## What it looks like
+Traffic rules are evaluated once per minute, and only once that minute has been fully read — the
+tail of a minute can still be arriving several seconds after the clock rolls over, and judging
+early would miss a burst confined to the last seconds of a minute.
 
-The dashboard is read-only apart from three buttons (check now, poll now, test alert). It shows
-certificate expiry with days remaining, every watched container with state and uptime, request
-volume with errors and p95 latency, and the alert history.
+Full reference: **[docs/configuration.md](docs/configuration.md)**.
 
-Everything it shows comes from `watchcat.yml`. There is no separate UI state to keep in sync,
-and the file can live in your own git repo.
+## Architecture
 
-## Requirements
+```
+                    ┌──────────────┐
+  nginx access log ─┤              │
+  /var/run/docker.sock             │─→ SQLite  ─→ dashboard (Next.js)
+  TLS handshakes  ──┤  watchcat api │
+                    │  (NestJS)    │─→ Slack / Discord
+                    └──────────────┘
+```
 
-- Docker and Docker Compose
-- nginx, only for the request-counting feature
+- **`apps/api`** — NestJS 12 (ESM), Prisma 7, SQLite. Three independent collectors feeding a
+  shared alert router. Each collector fails on its own without taking the others down.
+- **`apps/web`** — Next.js 16 dashboard. It proxies `/api/*` to the API at runtime, so there is
+  one published port, no CORS configuration, and no API URL baked into the client bundle.
+
+**SQLite is deliberate.** The whole promise is that this starts with one command, and a separate
+database container would undo that. Write volume is a few dozen rows per minute. Moving to
+MySQL or Postgres later is a provider change plus a fresh migration.
+
+## Non-goals
+
+Being clear about what this will never be saves everyone time:
+
+- **Multi-host fleets.** One server, one watchcat. No federation, no remote agents.
+- **A metrics platform.** No CPU/memory/disk time series, no custom metrics, no query language.
+- **A general alerting router.** No paging schedules, escalation policies, or on-call rotation.
+- **Authentication.** See below.
+
+If you need any of those, you have outgrown watchcat — reach for Prometheus + Grafana, Netdata,
+or a hosted service. Uptime Kuma is a good neighbour if you want uptime checks with a UI to
+manage targets; watchcat's targets live in a file you can keep in git.
 
 ## Security
 
-No authentication. Do not expose it to the internet — bind it to localhost, or put it behind
-nginx with basic auth. The Docker socket mount is effectively root on the host; a filtering
-proxy alternative is in [docs/security.md](docs/security.md).
+**There is no authentication. Do not expose it to the internet.** Bind it to localhost and reach
+it over SSH, or put it behind nginx with basic auth:
+
+```yaml
+# docker-compose.yml
+ports:
+  - '127.0.0.1:8080:3000'
+```
+
+The Docker socket mount is effectively root on the host, even mounted `:ro`. A filtering
+socket-proxy alternative is documented in **[docs/security.md](docs/security.md)**.
+
+Nothing leaves your network except what you configure: HTTPS to Slack/Discord, and a TLS
+handshake to each host you list. No telemetry.
 
 ## Development
 
 ```bash
 pnpm install
 pnpm --filter @watchcat/api exec prisma migrate deploy
-pnpm dev          # api on :4000, dashboard on :3000
+
+pnpm dev     # api on :4000, dashboard on :3000
 pnpm test
+pnpm lint
 ```
 
-- `apps/api` — NestJS, Prisma, SQLite. Collectors for SSL, Docker and traffic; alert routing.
-- `apps/web` — Next.js dashboard. Proxies `/api/*` to the API, so there is no CORS setup and no
-  API URL in the client bundle.
+Requires Node 20+ and pnpm 10. The API is ESM-only (NestJS 12), so relative imports carry `.js`
+extensions.
+
+| Command | What it does |
+|---|---|
+| `pnpm dev` | Both apps in watch mode |
+| `pnpm test` | API unit tests (vitest) |
+| `pnpm lint` | eslint + prettier on the API, biome on the web app |
+| `pnpm build` | Production build of both |
+
+## Contributing
+
+Issues and pull requests are welcome. A few things that make review quick:
+
+- **Keep the diff to one concern.** A bug fix and a refactor in one PR takes three times as long
+  to review.
+- **A bug fix needs a test that fails without it.** The traffic aggregator in particular has had
+  several subtle regressions; `apps/api/src/traffic/traffic.service.spec.ts` is where they get
+  pinned down.
+- **Run `pnpm lint && pnpm test` before pushing.**
+- **Behaviour changes need a docs change.** `docs/configuration.md` is the reference; the
+  README is the tour.
+
+Good first issues: additional notifier channels (Telegram, generic webhook, SMTP), a
+`docker-compose.override.yml` example for the socket-proxy setup, and trimming the API image
+(the Prisma CLI pulls in ~110 MB of Studio dependencies that only the migration step needs).
+
+## Known limitations
+
+- No authentication on the dashboard or API.
+- Single host only.
+- The API image is ~860 MB; most of it is the Prisma CLI needed to run migrations at startup.
+- Configuration is reloaded on restart, not on file change.
+- No CI workflow yet.
 
 ## Licence
 
-MIT
+[MIT](LICENSE).

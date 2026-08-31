@@ -24,6 +24,7 @@ export class SslService implements OnModuleInit {
   private readonly logger = new Logger(SslService.name);
   private running = false;
   private lastRunAt: Date | null = null;
+  private lastRunFailures = 0;
 
   constructor(
     private readonly config: WatchcatConfigService,
@@ -69,7 +70,11 @@ export class SslService implements OnModuleInit {
   }
 
   get status() {
-    return { running: this.running, lastRunAt: this.lastRunAt };
+    return {
+      running: this.running,
+      lastRunAt: this.lastRunAt,
+      lastRunFailures: this.lastRunFailures,
+    };
   }
 
   /**
@@ -88,11 +93,14 @@ export class SslService implements OnModuleInit {
 
     try {
       const targets = this.config.ssl.targets;
+      let failures = 0;
+
       for (let i = 0; i < targets.length; i += CONCURRENCY) {
         const batch = targets.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(batch.map((target) => this.checkOne(target)));
         results.forEach((result, index) => {
           if (result.status === 'rejected') {
+            failures += 1;
             this.logger.error(
               `Certificate check for ${batch[index].host}:${batch[index].port} failed: ` +
                 String(result.reason),
@@ -100,7 +108,14 @@ export class SslService implements OnModuleInit {
           }
         });
       }
-      this.lastRunAt = new Date();
+
+      this.lastRunFailures = failures;
+      // A run where nothing got through must not leave the dashboard reading "checked just
+      // now" — that is the one moment the stale timestamp matters most.
+      if (failures < targets.length) this.lastRunAt = new Date();
+      else if (targets.length > 0) {
+        this.logger.error(`All ${targets.length} certificate check(s) failed this run.`);
+      }
     } catch (error) {
       this.logger.error(`SSL check run failed: ${String(error)}`);
     } finally {

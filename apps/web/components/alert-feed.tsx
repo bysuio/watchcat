@@ -1,7 +1,7 @@
 'use client';
 
 import { BellRing, Send } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { type Alert, post, usePoll } from '@/lib/api';
 import { formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
@@ -23,15 +23,27 @@ export function AlertFeed() {
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const sentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (sentTimer.current) clearTimeout(sentTimer.current);
+    },
+    [],
+  );
 
   async function sendTest() {
     setSending(true);
     setSent(null);
     setFailure(null);
+    if (sentTimer.current) clearTimeout(sentTimer.current);
     try {
       await post('/api/alerts/test');
       setSent('Test alert sent.');
-      setTimeout(() => setSent(null), 5_000);
+      // Without clearing the previous timer, a second click's confirmation is wiped by the
+      // first click's timeout still counting down.
+      if (sentTimer.current) clearTimeout(sentTimer.current);
+      sentTimer.current = setTimeout(() => setSent(null), 5_000);
     } catch (cause) {
       setFailure(messageOf(cause));
     } finally {

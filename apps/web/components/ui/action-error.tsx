@@ -9,7 +9,7 @@ import { CircleAlert } from 'lucide-react';
 export function ActionError({ message }: { message: string | null }) {
   if (!message) return null;
   return (
-    <span className="inline-flex items-center gap-1 text-xs text-critical" role="status">
+    <span className="inline-flex items-center gap-1 text-xs text-critical" role="alert">
       <CircleAlert aria-hidden className="size-3.5 shrink-0" />
       {message}
     </span>

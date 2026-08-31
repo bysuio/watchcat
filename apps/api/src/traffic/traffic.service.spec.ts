@@ -5,6 +5,8 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import { TrafficService } from './traffic.service.js';
 
 const MINUTE_MS = 60_000;
+/** Must exceed the service's EVALUATION_GRACE_MS, so the minute counts as fully read. */
+const AFTER_GRACE_MS = MINUTE_MS + 25_000;
 /** 2026-08-31T00:10:00Z — an exact minute boundary, so bucket maths is easy to read. */
 const T0 = Date.UTC(2026, 7, 31, 0, 10, 0);
 
@@ -122,10 +124,29 @@ describe('TrafficService bucket lifecycle', () => {
     expect(rowFor(T0)).toEqual({ requests: 542, s5xx: 41 });
   });
 
+  it('waits for a minute to be fully read before judging it', async () => {
+    // Only the head of the minute has been read when the clock rolls over.
+    for (let i = 0; i < 3; i += 1) feed(service, T0 + 1_000, 200);
+
+    vi.setSystemTime(T0 + MINUTE_MS + 1_000);
+    await service.flush();
+    // 3 requests is under minRequests; judging now would dismiss the minute for good.
+    expect(deps.alerts.raise).not.toHaveBeenCalled();
+
+    // The buffered tail arrives: the minute was actually a 5xx burst.
+    for (let i = 0; i < 40; i += 1) feed(service, T0 + 55_000, 502);
+
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
+    await service.flush();
+
+    expect(deps.alerts.raise).toHaveBeenCalledTimes(1);
+    expect(rowFor(T0)).toEqual({ requests: 43, s5xx: 40 });
+  });
+
   it('evaluates a minute exactly once, so a late line cannot resolve a firing alert', async () => {
     for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 502);
 
-    vi.setSystemTime(T0 + MINUTE_MS + 1_000);
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
     await service.flush();
     expect(deps.alerts.raise).toHaveBeenCalledTimes(1);
 
@@ -137,10 +158,24 @@ describe('TrafficService bucket lifecycle', () => {
     expect(deps.alerts.resolve).not.toHaveBeenCalled();
   });
 
+  it('retries evaluation when the alert write fails, instead of dropping the minute', async () => {
+    for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 502);
+
+    const raise = deps.alerts.raise as unknown as ReturnType<typeof vi.fn>;
+    raise.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
+    await service.flush();
+    expect(raise).toHaveBeenCalledTimes(1);
+
+    await service.flush();
+    expect(raise).toHaveBeenCalledTimes(2);
+  });
+
   it('drops lines for a minute that has aged out, rather than resurrecting its bucket', async () => {
     for (let i = 0; i < 100; i += 1) feed(service, T0 + 1_000, 200);
 
-    vi.setSystemTime(T0 + MINUTE_MS + 1_000);
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
     await service.flush();
 
     // Well past the eviction grace window.

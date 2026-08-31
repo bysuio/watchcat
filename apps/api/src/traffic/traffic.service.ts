@@ -24,6 +24,17 @@ const MAX_CLOCK_SKEW_MS = 2 * 60 * MINUTE_MS;
  * seconds after the fact, so this is the normal case, not an edge case.
  */
 const EVICTION_GRACE_MINUTES = 2;
+/**
+ * How long after a minute ends its alert rules are allowed to run.
+ *
+ * The rules see the accumulator once, so they must not see a half-read minute. nginx buffered
+ * logging (`flush=5s`) plus the tailer's 1s poll means the tail of a minute can still be
+ * arriving several seconds after the clock rolls over, and the 15s flush interval is not
+ * aligned to the minute — it can land immediately after the boundary. Judging then would let a
+ * 5xx burst confined to the last seconds of a minute go unreported, and would dismiss a busy
+ * minute as being under `minRequests`. The cost is that a traffic alert lands this much later.
+ */
+const EVALUATION_GRACE_MS = 20_000;
 export const UNMATCHED_TARGET = '_unmatched';
 
 interface Accumulator {
@@ -293,25 +304,34 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
       const currentMinute = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
       const evictBefore = currentMinute - EVICTION_GRACE_MINUTES * MINUTE_MS;
 
+      // Raised before the loop, not after: the loop awaits a database write per bucket, and
+      // `accumulate()` runs synchronously from the tailer's `line` events during those awaits.
+      // A line landing after its bucket was deleted but before the horizon moved would rebuild
+      // the accumulator from the stragglers alone, and the next persist would overwrite the
+      // real total with them — the corruption the grace window exists to prevent.
+      this.evictionHorizon = evictBefore;
+
+      const evaluateBefore = Date.now() - MINUTE_MS - EVALUATION_GRACE_MS;
+
       for (const [target, minutes] of this.buckets) {
         for (const [bucketMs, acc] of minutes) {
           await this.persist(target, bucketMs, acc);
 
-          // Rules run once, on the first flush after the minute ends. A late line merges into
-          // the same accumulator and updates the stored row, but must not re-fire or resolve.
-          if (bucketMs < currentMinute && !acc.evaluated) {
-            acc.evaluated = true;
+          // Rules run once per minute, and only once the minute has been fully read. A line
+          // arriving later still merges into the accumulator and updates the stored row, but
+          // must not re-fire or resolve the alert.
+          if (bucketMs <= evaluateBefore && !acc.evaluated) {
             await this.evaluateCompletedMinute(target, acc);
+            // Set only on success: a failed evaluation (a write losing the SQLite lock to the
+            // SSL run) is swallowed by the catch below, and marking it evaluated first would
+            // drop a genuine outage minute permanently.
+            acc.evaluated = true;
           }
 
           if (bucketMs < evictBefore) minutes.delete(bucketMs);
         }
         if (minutes.size === 0) this.buckets.delete(target);
       }
-
-      // Past this point a line's accumulator is gone, so accepting it would overwrite the
-      // stored total with only the stragglers.
-      this.evictionHorizon = evictBefore;
 
       await this.evaluateSilence();
     } catch (error) {

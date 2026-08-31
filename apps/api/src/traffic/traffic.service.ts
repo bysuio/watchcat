@@ -86,6 +86,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
   private flushTimer: NodeJS.Timeout | null = null;
   private flushInFlight: Promise<void> | null = null;
   private evictionHorizon = 0;
+  private finalizing = false;
   private formatWarningIssued = false;
 
   private readonly stats = {
@@ -146,6 +147,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     if (this.flushTimer) clearInterval(this.flushTimer);
     await this.flush();
     // The first await may have joined a run that started before the final lines were read.
+    this.finalizing = true;
     await this.flush();
   }
 
@@ -311,7 +313,12 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
       // real total with them — the corruption the grace window exists to prevent.
       this.evictionHorizon = evictBefore;
 
-      const evaluateBefore = Date.now() - MINUTE_MS - EVALUATION_GRACE_MS;
+      // On shutdown the tailer is already stopped, so no more lines can arrive and the grace
+      // period has nothing left to wait for. Judging every ended minute is then strictly better
+      // than letting the last ~80 seconds of alerts die with the process.
+      const evaluateBefore = this.finalizing
+        ? currentMinute - 1
+        : Date.now() - MINUTE_MS - EVALUATION_GRACE_MS;
 
       for (const [target, minutes] of this.buckets) {
         for (const [bucketMs, acc] of minutes) {
@@ -321,11 +328,21 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
           // arriving later still merges into the accumulator and updates the stored row, but
           // must not re-fire or resolve the alert.
           if (bucketMs <= evaluateBefore && !acc.evaluated) {
-            await this.evaluateCompletedMinute(target, acc);
-            // Set only on success: a failed evaluation (a write losing the SQLite lock to the
-            // SSL run) is swallowed by the catch below, and marking it evaluated first would
-            // drop a genuine outage minute permanently.
-            acc.evaluated = true;
+            try {
+              await this.evaluateCompletedMinute(target, acc);
+              // Set only on success, so a transient write failure is retried on the next flush
+              // rather than dropping a genuine outage minute.
+              acc.evaluated = true;
+            } catch (error) {
+              // Contained per bucket on purpose. Letting this reach the outer catch would abort
+              // the whole loop, so one deterministically failing bucket would stop every later
+              // bucket from being persisted and stop the map from ever being evicted — the
+              // dashboard would silently freeze. Retries here are bounded by eviction below.
+              this.logger.error(
+                `Alert rules for ${target} at ${new Date(bucketMs).toISOString()} failed: ` +
+                  String(error),
+              );
+            }
           }
 
           if (bucketMs < evictBefore) minutes.delete(bucketMs);

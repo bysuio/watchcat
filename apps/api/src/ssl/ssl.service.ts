@@ -112,7 +112,7 @@ export class SslService implements OnModuleInit {
       this.lastRunFailures = failures;
       // A run where nothing got through must not leave the dashboard reading "checked just
       // now" — that is the one moment the stale timestamp matters most.
-      if (failures < targets.length) this.lastRunAt = new Date();
+      if (targets.length === 0 || failures < targets.length) this.lastRunAt = new Date();
       else if (targets.length > 0) {
         this.logger.error(`All ${targets.length} certificate check(s) failed this run.`);
       }

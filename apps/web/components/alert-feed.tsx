@@ -36,13 +36,12 @@ export function AlertFeed() {
     setSending(true);
     setSent(null);
     setFailure(null);
+    // Without this, a second click's confirmation is wiped by the first click's timeout still
+    // counting down.
     if (sentTimer.current) clearTimeout(sentTimer.current);
     try {
       await post('/api/alerts/test');
       setSent('Test alert sent.');
-      // Without clearing the previous timer, a second click's confirmation is wiped by the
-      // first click's timeout still counting down.
-      if (sentTimer.current) clearTimeout(sentTimer.current);
       sentTimer.current = setTimeout(() => setSent(null), 5_000);
     } catch (cause) {
       setFailure(messageOf(cause));

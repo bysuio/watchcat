@@ -172,6 +172,54 @@ describe('TrafficService bucket lifecycle', () => {
     expect(raise).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps flushing other buckets when one target's alert rules fail every time", async () => {
+    const raise = deps.alerts.raise as unknown as ReturnType<typeof vi.fn>;
+    raise.mockRejectedValue(new Error('disk full'));
+
+    for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 502);
+
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
+    await service.flush();
+
+    // A later minute must still reach the database even though the earlier one keeps throwing.
+    const later = T0 + 2 * MINUTE_MS;
+    vi.setSystemTime(later + 30_000);
+    for (let i = 0; i < 7; i += 1) feed(service, later + 1_000, 200);
+    await service.flush();
+
+    expect(rowFor(later)).toEqual({ requests: 7, s5xx: 0 });
+  });
+
+  it('does not grow the bucket map without bound when evaluation keeps failing', async () => {
+    const raise = deps.alerts.raise as unknown as ReturnType<typeof vi.fn>;
+    raise.mockRejectedValue(new Error('disk full'));
+
+    for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 502);
+
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
+    await service.flush();
+
+    // Past the eviction window the failing bucket is given up on rather than retried forever.
+    vi.setSystemTime(T0 + 10 * MINUTE_MS);
+    await service.flush();
+
+    const buckets = (service as unknown as { buckets: Map<string, Map<number, unknown>> }).buckets;
+    expect(buckets.get('api')?.has(T0) ?? false).toBe(false);
+  });
+
+  it('evaluates a minute that has just ended when shutting down', async () => {
+    for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 502);
+
+    // The minute is over but still inside the grace window, so a normal flush leaves it alone.
+    vi.setSystemTime(T0 + MINUTE_MS + 5_000);
+    await service.flush();
+    expect(deps.alerts.raise).not.toHaveBeenCalled();
+
+    // No more lines can arrive once the tailer is stopped, so shutdown must judge it anyway.
+    await service.onModuleDestroy();
+    expect(deps.alerts.raise).toHaveBeenCalledTimes(1);
+  });
+
   it('drops lines for a minute that has aged out, rather than resurrecting its bucket', async () => {
     for (let i = 0; i < 100; i += 1) feed(service, T0 + 1_000, 200);
 

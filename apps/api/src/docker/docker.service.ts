@@ -23,6 +23,10 @@ interface Observation {
 export class DockerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DockerService.name);
   private readonly docker: Docker;
+  /** What we dial — DOCKER_HOST when set (docs/security.md's socket-proxy setup), else the socket. */
+  private readonly endpoint: string;
+  /** Whether `endpoint` is a local socket file (as opposed to a tcp:// or ssh:// host). */
+  private readonly endpointIsSocket: boolean;
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private lastRunAt: Date | null = null;
@@ -32,22 +36,43 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly alerts: AlertsService,
   ) {
-    this.docker = new Docker({ socketPath: config.docker.socketPath });
+    // Decide the precedence here rather than leaning on dockerode's: it only ignores an explicit
+    // `socketPath` for tcp:// and ssh:// hosts, so a unix:// DOCKER_HOST would be silently lost.
+    const dockerHost = process.env.DOCKER_HOST?.trim();
+    if (dockerHost) {
+      this.docker = new Docker();
+      this.endpoint = dockerHost;
+      this.endpointIsSocket = dockerHost.startsWith('unix://');
+      // docker compose forwards the whole .env into this container, so a DOCKER_HOST meant for
+      // the compose CLI on the host lands here too — and points at a socket that does not exist
+      // inside the container. Always say which endpoint won.
+      this.logger.warn(`DOCKER_HOST=${dockerHost} is set; docker.socketPath is ignored.`);
+    } else {
+      this.docker = new Docker({ socketPath: config.docker.socketPath });
+      this.endpoint = config.docker.socketPath;
+      this.endpointIsSocket = true;
+    }
   }
 
   onModuleInit(): void {
     if (!this.config.docker.enabled) {
+      // Not awaited: it may send recovery notices, and `listen()` must not wait on a webhook.
+      void this.pruneRemovedContainers();
       this.logger.log('Docker monitoring disabled by config.');
       return;
     }
 
     const intervalMs = this.config.docker.intervalSeconds * 1_000;
-    this.logger.log(
-      `Polling ${this.config.docker.socketPath} every ${this.config.docker.intervalSeconds}s.`,
-    );
-    void this.poll();
-    this.timer = setInterval(() => void this.poll(), intervalMs);
-    this.timer.unref();
+    this.logger.log(`Polling ${this.endpoint} every ${this.config.docker.intervalSeconds}s.`);
+    // Prune strictly before any poll, the interval included: a poll that ran first would see a
+    // newly excluded container vanish from the list and page "has disappeared" — the very alert
+    // prune exists to prevent. Still not awaited, so `listen()` does not wait on recovery
+    // webhooks.
+    void this.pruneRemovedContainers().then(() => {
+      void this.poll();
+      this.timer = setInterval(() => void this.poll(), intervalMs);
+      this.timer.unref();
+    });
   }
 
   onModuleDestroy(): void {
@@ -98,22 +123,62 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
       severity: 'critical',
       title: 'Cannot reach the Docker daemon',
       message:
-        `watchcat could not talk to \`${this.config.docker.socketPath}\`, so container ` +
+        `watchcat could not talk to \`${this.endpoint}\`, so container ` +
         `health is not being monitored right now.\nReason: ${String(error)}\n\n` +
-        'Check that the socket is mounted into the watchcat container and readable.',
+        (this.endpointIsSocket
+          ? 'Check that the socket is mounted into the watchcat container and readable.'
+          : 'Check that the Docker host (or socket proxy) at that address is up and reachable.'),
       fingerprint: DAEMON_FINGERPRINT,
       state: 'unreachable',
     });
   }
 
+  /**
+   * Stops tracking containers the current config no longer covers.
+   *
+   * Config changes only arrive with a restart. Without this, a name added to `docker.exclude`
+   * is dropped from the poll, so `reconcileMissing()` flips it to "missing" and pages a critical
+   * alert; and `enabled: false` leaves every row and open alert active forever.
+   */
+  private async pruneRemovedContainers(): Promise<void> {
+    // No watchcat.yml means "running with defaults" — a mistake to fix, not a decision to forget
+    // everything. Leave the stored state alone until the file is back.
+    if (this.config.sourcePath === null) return;
+
+    try {
+      const { enabled } = this.config.docker;
+      const known = (await this.prisma.containerStatus.findMany({ select: { name: true } })).map(
+        (row) => row.name,
+      );
+      const kept = enabled ? known.filter((name) => this.isWatched(name)) : [];
+      const stale = known.filter((name) => !kept.includes(name));
+
+      // The daemon alert shares kind "container"; keep it while polling continues.
+      await this.alerts.resolveForRemovedTargets('container', enabled ? [...kept, '_daemon'] : []);
+      await this.prisma.containerStatus.deleteMany({ where: { name: { in: stale } } });
+
+      if (stale.length > 0) {
+        this.logger.log(
+          `Forgot ${stale.length} container(s) no longer covered by config: ${stale.join(', ')}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(`Could not prune removed containers: ${String(error)}`);
+    }
+  }
+
+  private isWatched(name: string): boolean {
+    const { include, exclude } = this.config.docker;
+    return name !== '' && matchesAny(name, include) && !matchesAny(name, exclude);
+  }
+
   private async observe(): Promise<Observation[]> {
-    const { include, exclude, treatNoHealthcheckAsOk } = this.config.docker;
+    const { treatNoHealthcheckAsOk } = this.config.docker;
     const list = await this.docker.listContainers({ all: true });
 
-    const watched = list.filter((info) => {
-      const name = (info.Names?.[0] ?? '').replace(/^\//, '');
-      return name !== '' && matchesAny(name, include) && !matchesAny(name, exclude);
-    });
+    const watched = list.filter((info) =>
+      this.isWatched((info.Names?.[0] ?? '').replace(/^\//, '')),
+    );
 
     const observations: Observation[] = [];
     for (const info of watched) {

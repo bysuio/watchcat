@@ -79,7 +79,7 @@ for the first cron.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |
-| `socketPath` | `/var/run/docker.sock` | |
+| `socketPath` | `/var/run/docker.sock` | Ignored while the `DOCKER_HOST` environment variable is set (see [security.md](./security.md)) |
 | `intervalSeconds` | `30` | |
 | `include` | `['*']` | Container names, `*` glob |
 | `exclude` | `[]` | Wins over `include` |

@@ -10,7 +10,7 @@ import { inspectCertificate, type CertInspection } from './ssl.checker.js';
 const CONCURRENCY = 5;
 const BOOT_DELAY_MS = 5_000;
 
-function targetKey(target: SslTargetConfig): string {
+function targetKey(target: { host: string; port: number }): string {
   return `${target.host}:${target.port}`;
 }
 
@@ -35,6 +35,11 @@ export class SslService implements OnModuleInit {
 
   onModuleInit(): void {
     const { enabled, schedule, timezone, targets } = this.config.ssl;
+
+    // Not awaited: this can send recovery notices, and a webhook round-trip must not hold up
+    // `listen()` — the compose healthcheck would time out before the API ever answered.
+    void this.pruneRemovedTargets(enabled ? targets : []);
+
     if (!enabled) {
       this.logger.log('SSL monitoring disabled by config.');
       return;
@@ -75,6 +80,37 @@ export class SslService implements OnModuleInit {
       lastRunAt: this.lastRunAt,
       lastRunFailures: this.lastRunFailures,
     };
+  }
+
+  /**
+   * Drops the stored state of targets that are no longer in the config.
+   *
+   * Config changes only arrive with a restart, so boot is the one moment to reconcile. Without
+   * this a host removed from `ssl.targets` keeps its row in the dashboard forever, and any
+   * alert it had open stays "active" with nothing left to ever resolve it.
+   */
+  private async pruneRemovedTargets(targets: SslTargetConfig[]): Promise<void> {
+    // No watchcat.yml means "running with defaults", which is a mistake to fix, not a decision
+    // to forget everything: leave the stored state alone until the file is back.
+    if (this.config.sourcePath === null) return;
+
+    try {
+      const keep = targets.map(targetKey);
+      // Alerts first, and independently of the rows: an open alert can outlive its row.
+      await this.alerts.resolveForRemovedTargets('ssl', keep);
+
+      const stored = await this.prisma.certStatus.findMany({ select: { host: true, port: true } });
+      const stale = stored.filter((row) => !keep.includes(targetKey(row)));
+      if (stale.length === 0) return;
+
+      await this.prisma.certStatus.deleteMany({ where: { OR: stale } });
+      this.logger.log(
+        `Forgot ${stale.length} certificate target(s) no longer in config: ` +
+          stale.map(targetKey).join(', '),
+      );
+    } catch (error) {
+      this.logger.error(`Could not prune removed SSL targets: ${String(error)}`);
+    }
   }
 
   /**

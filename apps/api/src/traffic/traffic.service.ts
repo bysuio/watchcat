@@ -106,6 +106,24 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     const traffic = this.config.traffic;
+
+    // Closes alerts on targets that are no longer configured; the rules that would resolve them
+    // only run for configured targets. Skipped when running with defaults (no watchcat.yml),
+    // which is a mistake to fix rather than every target being removed. Not awaited: recovery
+    // notices go out over webhooks, and `listen()` must not wait on them.
+    if (this.config.sourcePath !== null) {
+      void this.alerts
+        .resolveForRemovedTargets(
+          'traffic',
+          traffic.enabled ? traffic.targets.map((t) => t.name) : [],
+        )
+        .catch((error) =>
+          this.logger.error(
+            `Could not resolve alerts for removed traffic targets: ${String(error)}`,
+          ),
+        );
+    }
+
     if (!traffic.enabled) {
       this.logger.log('Traffic monitoring disabled by config.');
       return;

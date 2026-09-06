@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { Alert } from '../generated/prisma/client.js';
+import type { Alert, Prisma } from '../generated/prisma/client.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AlertInput, AlertSeverity, Notification, Notifier } from './alert.types.js';
@@ -112,11 +112,28 @@ export class AlertsService {
 
   /** Resolves every unresolved alert for a kind/target whose fingerprint is not in `keep`. */
   async resolveOthers(kind: string, targetKey: string, keep: string[]): Promise<void> {
-    const stale = await this.prisma.alert.findMany({
-      where: { kind, targetKey, resolvedAt: null, fingerprint: { notIn: keep } },
-    });
-    for (const alert of stale) {
-      await this.resolve(alert.fingerprint, 'Condition no longer applies.');
+    await this.resolveWhere(
+      { kind, targetKey, fingerprint: { notIn: keep } },
+      'Condition no longer applies.',
+    );
+  }
+
+  /**
+   * Resolves every open alert of a kind whose target is not in `keepTargetKeys`.
+   *
+   * For boot-time reconciliation after a config change: the rules that would normally resolve
+   * these alerts only ever run for configured targets, so without this an alert on a removed
+   * target stays "active" forever. Recovery notices say "no longer tracked" rather than
+   * "back to normal", because nothing was fixed — it was dropped.
+   */
+  async resolveForRemovedTargets(kind: string, keepTargetKeys: string[]): Promise<void> {
+    await this.resolveWhere({ kind, targetKey: { notIn: keepTargetKeys } }, 'No longer tracked.');
+  }
+
+  private async resolveWhere(where: Prisma.AlertWhereInput, message: string): Promise<void> {
+    const open = await this.prisma.alert.findMany({ where: { ...where, resolvedAt: null } });
+    for (const alert of open) {
+      await this.resolve(alert.fingerprint, message);
     }
   }
 

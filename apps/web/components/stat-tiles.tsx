@@ -85,7 +85,7 @@ export function StatTiles({ overview }: { overview: Overview | null }) {
           !ssl || ssl.total === 0
             ? 'None configured'
             : ssl.failing > 0
-              ? `${ssl.failing} expired or untrusted`
+              ? `${ssl.failing} expired, untrusted or unreachable`
               : ssl.expiringSoon > 0
                 ? `${ssl.expiringSoon} expiring soon`
                 : ssl.soonest?.daysLeft != null

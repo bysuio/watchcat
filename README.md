@@ -72,7 +72,8 @@ cp .env.example .env                   # where to send alerts
 docker compose up -d
 ```
 
-Open <http://localhost:8080>.
+Open <http://localhost:8080>. The port is published on loopback only, because there is no
+authentication — see [Security](#security) for reaching it from elsewhere.
 
 ### 1. Where alerts go
 
@@ -150,12 +151,12 @@ upstream matching and latency, but keep request counts. See the docs.
 An alert is tied to a **condition**, not to a check. This is the part most homegrown monitoring
 gets wrong, so it is worth stating plainly:
 
-| Situation | What happens |
-|---|---|
-| Condition fires for the first time | Notified immediately |
-| Still firing, nothing changed | Silent until `cooldownMinutes` (default 30) |
-| Still firing, but **worse** — 14 days left → 7, `running` → `exited` | Notified immediately; escalation is news, not a repeat |
-| Stops firing | Resolved, with a recovery notice if the original was announced |
+| Situation                                                            | What happens                                                   |
+| -------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Condition fires for the first time                                   | Notified immediately                                           |
+| Still firing, nothing changed                                        | Silent until `cooldownMinutes` (default 30)                    |
+| Still firing, but **worse** — 14 days left → 7, `running` → `exited` | Notified immediately; escalation is news, not a repeat         |
+| Stops firing                                                         | Resolved, with a recovery notice if the original was announced |
 
 So a certificate quietly counting down does not page you daily, but crossing each threshold does.
 A container flapping through a restart does not alert at all.
@@ -201,13 +202,13 @@ manage targets; watchcat's targets live in a file you can keep in git.
 
 ## Security
 
-**There is no authentication. Do not expose it to the internet.** Bind it to localhost and reach
-it over SSH, or put it behind nginx with basic auth:
+**There is no authentication. Do not expose it to the internet.** By default the dashboard is
+published on `127.0.0.1` only: reach it over an SSH tunnel, or put nginx with basic auth in
+front of it. To publish it on every interface instead, opt in explicitly:
 
-```yaml
-# docker-compose.yml
-ports:
-  - '127.0.0.1:8080:3000'
+```bash
+# .env
+WATCHCAT_BIND=0.0.0.0
 ```
 
 The Docker socket mount is effectively root on the host, even mounted `:ro`. A filtering
@@ -230,12 +231,12 @@ pnpm lint
 Requires Node 20+ and pnpm 10. The API is ESM-only (NestJS 12), so relative imports carry `.js`
 extensions.
 
-| Command | What it does |
-|---|---|
-| `pnpm dev` | Both apps in watch mode |
-| `pnpm test` | API unit tests (vitest) |
-| `pnpm lint` | eslint + prettier on the API, biome on the web app |
-| `pnpm build` | Production build of both |
+| Command      | What it does                                       |
+| ------------ | -------------------------------------------------- |
+| `pnpm dev`   | Both apps in watch mode                            |
+| `pnpm test`  | API unit tests (vitest)                            |
+| `pnpm lint`  | eslint + prettier on the API, biome on the web app |
+| `pnpm build` | Production build of both                           |
 
 ## Contributing
 
@@ -252,15 +253,16 @@ Issues and pull requests are welcome. A few things that make review quick:
 
 Good first issues: additional notifier channels (Telegram, generic webhook, SMTP), a
 `docker-compose.override.yml` example for the socket-proxy setup, and trimming the API image
-(the Prisma CLI pulls in ~110 MB of Studio dependencies that only the migration step needs).
+(the Prisma CLI pulls in \~110 MB of Studio dependencies that only the migration step needs).
+
+<br />
 
 ## Known limitations
 
 - No authentication on the dashboard or API.
 - Single host only.
-- The API image is ~860 MB; most of it is the Prisma CLI needed to run migrations at startup.
+- The API image is \~860 MB; most of it is the Prisma CLI needed to run migrations at startup.
 - Configuration is reloaded on restart, not on file change.
-- No CI workflow yet.
 
 ## Licence
 

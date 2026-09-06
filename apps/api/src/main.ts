@@ -6,10 +6,9 @@ import { AppModule } from './app.module.js';
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, { bufferLogs: false });
 
-  // The dashboard is served from a different origin in development (`pnpm dev`), and from the
-  // same host behind nginx in production, so a permissive CORS policy costs nothing here:
-  // watchcat exposes read-only monitoring data on a private network.
-  app.enableCors({ origin: true });
+  // No CORS on purpose: the dashboard proxies /api/* server-side (apps/web/app/api/[...path]),
+  // in development and production alike, so no browser ever calls this port cross-origin.
+  // Reflecting any origin would only let a stray web page poke an unauthenticated API.
 
   // Required so onModuleDestroy runs: the traffic service flushes its in-memory minute on exit.
   app.enableShutdownHooks();

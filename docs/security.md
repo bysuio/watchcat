@@ -5,16 +5,17 @@ watchcat is built for a private network. It has **no authentication** — do not
 
 ## Put it behind something
 
-Bind the dashboard to localhost and reach it over SSH:
-
-```yaml
-# docker-compose.yml
-ports:
-  - '127.0.0.1:8080:3000'
-```
+By default `docker-compose.yml` publishes the dashboard on loopback only
+(`127.0.0.1:8080`), so nothing on the network can reach it. Reach it over SSH:
 
 ```bash
 ssh -L 8080:localhost:8080 you@your-server
+```
+
+To publish on every interface — only do this on a network you trust — opt in from `.env`:
+
+```bash
+WATCHCAT_BIND=0.0.0.0
 ```
 
 Or serve it through nginx with basic auth:
@@ -58,12 +59,11 @@ services:
       DOCKER_HOST: tcp://docker-socket-proxy:2375
 ```
 
-and in `watchcat.yml`:
-
-```yaml
-docker:
-  socketPath: ''      # ignored when DOCKER_HOST is set
-```
+`docker.socketPath` in `watchcat.yml` is ignored while `DOCKER_HOST` is set, so it can stay as
+it is. Note that `docker compose` forwards your whole `.env` into the container: a `DOCKER_HOST`
+you keep there for the compose CLI itself applies to watchcat too, and usually points at a socket
+that does not exist inside the container. watchcat logs a warning at startup whenever
+`DOCKER_HOST` is in effect, so check `docker compose logs api` if container polling fails.
 
 ## Running as root
 

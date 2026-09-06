@@ -13,9 +13,11 @@ import { Card, CardHeader, Empty } from './ui/card';
 const BAR_SCALE_DAYS = 90;
 
 function toneFor(cert: CertStatus): { tone: Tone; label: string } {
-  if (cert.daysLeft !== null && cert.daysLeft <= 0) return { tone: 'critical', label: 'Expired' };
+  // No expiry at all: the host was unreachable, or answered without a usable certificate. The
+  // error text below the badge says which. Checked first, because it also carries an `error`.
+  if (cert.daysLeft === null) return { tone: 'critical', label: 'Check failed' };
+  if (cert.daysLeft <= 0) return { tone: 'critical', label: 'Expired' };
   if (cert.error && !cert.ok) return { tone: 'critical', label: 'Not trusted' };
-  if (cert.daysLeft === null) return { tone: 'critical', label: 'Unreachable' };
   if (cert.daysLeft <= 7) return { tone: 'critical', label: `${cert.daysLeft}d left` };
   if (cert.daysLeft <= 30) return { tone: 'warning', label: `${cert.daysLeft}d left` };
   return { tone: 'good', label: 'Valid' };

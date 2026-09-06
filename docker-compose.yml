@@ -1,3 +1,11 @@
+# Docker's default json-file driver never rotates, so a container that has been up for months
+# owns a multi-gigabyte log. Both services log a few lines a minute at most.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
 services:
   api:
     build:
@@ -5,6 +13,7 @@ services:
       dockerfile: apps/api/Dockerfile
     container_name: watchcat-api
     restart: unless-stopped
+    logging: *logging
     env_file:
       - path: .env
         required: false
@@ -35,11 +44,14 @@ services:
       dockerfile: apps/web/Dockerfile
     container_name: watchcat-web
     restart: unless-stopped
+    logging: *logging
     environment:
       # The dashboard proxies /api/* here, so only this one port is published.
       WATCHCAT_API_URL: http://api:4000
     ports:
-      - '${WATCHCAT_PORT:-8080}:3000'
+      # Loopback only by default: there is no authentication. Set WATCHCAT_BIND=0.0.0.0 in .env
+      # to reach it from the LAN, or leave it and put nginx with basic auth in front.
+      - '${WATCHCAT_BIND:-127.0.0.1}:${WATCHCAT_PORT:-8080}:3000'
     depends_on:
       api:
         condition: service_healthy

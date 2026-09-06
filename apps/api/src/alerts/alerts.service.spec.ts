@@ -1,0 +1,280 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WatchcatConfigService } from '../config/config.service.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
+import type { AlertInput, Notification } from './alert.types.js';
+import { AlertsService } from './alerts.service.js';
+
+interface Row {
+  id: number;
+  kind: string;
+  targetKey: string;
+  severity: string;
+  title: string;
+  message: string;
+  fingerprint: string;
+  state: string | null;
+  createdAt: Date;
+  notifiedAt: Date | null;
+  resolvedAt: Date | null;
+}
+
+/** Just enough of `prisma.alert` for the service: an array with the four query shapes it uses. */
+function fakePrisma() {
+  const rows: Row[] = [];
+  let nextId = 1;
+
+  const matches = (row: Row, where: Record<string, unknown>): boolean => {
+    if ('fingerprint' in where) {
+      const fp = where.fingerprint as string | { notIn: string[] };
+      if (typeof fp === 'string' ? row.fingerprint !== fp : fp.notIn.includes(row.fingerprint)) {
+        return false;
+      }
+    }
+    if ('resolvedAt' in where && where.resolvedAt === null && row.resolvedAt !== null) return false;
+    if ('kind' in where && row.kind !== where.kind) return false;
+    if ('targetKey' in where) {
+      const tk = where.targetKey as string | { notIn: string[] };
+      if (typeof tk === 'string' ? row.targetKey !== tk : tk.notIn.includes(row.targetKey)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const alert = {
+    findFirst: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      return [...rows].reverse().find((row) => matches(row, where)) ?? null;
+    }),
+    findMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) =>
+      rows.filter((row) => matches(row, where)),
+    ),
+    create: vi.fn(
+      async ({ data }: { data: Omit<Row, 'id' | 'createdAt' | 'notifiedAt' | 'resolvedAt'> }) => {
+        const row: Row = {
+          ...data,
+          id: nextId++,
+          createdAt: new Date(),
+          notifiedAt: null,
+          resolvedAt: null,
+        };
+        rows.push(row);
+        return row;
+      },
+    ),
+    update: vi.fn(async ({ where, data }: { where: { id: number }; data: Partial<Row> }) => {
+      const row = rows.find((r) => r.id === where.id);
+      if (!row) throw new Error(`no row ${where.id}`);
+      Object.assign(row, data);
+      return row;
+    }),
+    updateMany: vi.fn(
+      async ({ where, data }: { where: Record<string, unknown>; data: Partial<Row> }) => {
+        const hit = rows.filter((row) => matches(row, where));
+        for (const row of hit) Object.assign(row, data);
+        return { count: hit.length };
+      },
+    ),
+  };
+
+  return { prisma: { alert } as unknown as PrismaService, rows };
+}
+
+function makeService(
+  options: { cooldownMinutes?: number; notifyRecovery?: boolean; fail?: boolean } = {},
+) {
+  const { prisma, rows } = fakePrisma();
+  const config = {
+    alerts: {
+      slack: { webhookUrl: 'https://hooks.slack.test/x' },
+      cooldownMinutes: options.cooldownMinutes ?? 30,
+      notifyRecovery: options.notifyRecovery ?? true,
+    },
+  } as unknown as WatchcatConfigService;
+
+  const service = new AlertsService(config, prisma);
+
+  // Replace the real Slack notifier with a recorder, so nothing leaves the test.
+  const sent: Notification[] = [];
+  const send = vi.fn(async (notification: Notification) => {
+    if (options.fail) throw new Error('webhook down');
+    sent.push(notification);
+  });
+  (service as unknown as { notifiers: unknown[] }).notifiers = [{ name: 'fake', send }];
+
+  return { service, rows, sent };
+}
+
+const input: AlertInput = {
+  kind: 'ssl',
+  targetKey: 'api.example.com:443',
+  severity: 'warning',
+  title: 'Certificate expires in 14 day(s)',
+  message: 'soon',
+  fingerprint: 'ssl:api.example.com:443:expiry',
+  state: 'd14',
+};
+
+describe('AlertsService.raise', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 8, 6, 9, 0, 0));
+  });
+
+  it('notifies the first time a condition fires, and stays silent while nothing changes', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.raise(input);
+    await service.raise({ ...input, message: 'still soon' });
+
+    expect(sent).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+    // The stored row is still kept current for the dashboard.
+    expect(rows[0].message).toBe('still soon');
+  });
+
+  it('re-notifies immediately when the state escalates', async () => {
+    const { service, sent } = makeService();
+
+    await service.raise(input);
+    await service.raise({ ...input, state: 'd7', severity: 'critical', title: '7 days' });
+
+    expect(sent.map((n) => n.title)).toEqual([input.title, '7 days']);
+    expect(sent[1].severity).toBe('critical');
+  });
+
+  it('repeats a still-firing condition once the cooldown has passed', async () => {
+    const { service, sent } = makeService({ cooldownMinutes: 30 });
+
+    await service.raise(input);
+    vi.advanceTimersByTime(29 * 60_000);
+    await service.raise(input);
+    expect(sent).toHaveLength(1);
+
+    vi.advanceTimersByTime(2 * 60_000);
+    await service.raise(input);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('never repeats when cooldownMinutes is 0', async () => {
+    const { service, sent } = makeService({ cooldownMinutes: 0 });
+
+    await service.raise(input);
+    vi.advanceTimersByTime(24 * 60 * 60_000);
+    await service.raise(input);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it('records the alert even when delivery fails, and retries on the next raise', async () => {
+    const { service, rows, sent } = makeService({ fail: true });
+
+    await service.raise(input);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].notifiedAt).toBeNull();
+    expect(sent).toHaveLength(0);
+
+    // Webhook comes back.
+    (
+      service as unknown as { notifiers: { send: (n: Notification) => Promise<void> }[] }
+    ).notifiers = [{ send: async (n) => void sent.push(n) }];
+    await service.raise(input);
+    expect(sent).toHaveLength(1);
+    expect(rows[0].notifiedAt).not.toBeNull();
+  });
+});
+
+describe('AlertsService.resolve', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 8, 6, 9, 0, 0));
+  });
+
+  it('sends a recovery notice only for an alert that was actually announced', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.resolve(input.fingerprint, 'renewed');
+
+    expect(rows[0].resolvedAt).not.toBeNull();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({
+      severity: 'info',
+      title: `Resolved: ${input.title}`,
+      message: 'renewed',
+    });
+  });
+
+  it('stays quiet on resolve when the alert never got delivered', async () => {
+    const { service, sent } = makeService({ fail: true });
+
+    await service.raise(input);
+    await service.resolve(input.fingerprint);
+
+    expect(sent).toHaveLength(0);
+  });
+
+  it('honours notifyRecovery: false', async () => {
+    const { service, sent } = makeService({ notifyRecovery: false });
+
+    await service.raise(input);
+    await service.resolve(input.fingerprint);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is a no-op for a fingerprint with nothing open', async () => {
+    const { service, sent } = makeService();
+
+    await service.resolve('ssl:nothing:expiry');
+
+    expect(sent).toHaveLength(0);
+  });
+
+  it('opens a fresh incident when the condition fires again after resolving', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.resolve(input.fingerprint);
+    await service.raise(input);
+
+    expect(rows).toHaveLength(2);
+    expect(sent).toHaveLength(3);
+  });
+});
+
+describe('AlertsService.resolveForRemovedTargets', () => {
+  it('closes open alerts on targets that are gone, with a "no longer tracked" notice', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.raise({ ...input, targetKey: 'gone:443', fingerprint: 'ssl:gone:443:expiry' });
+    await service.raise({
+      ...input,
+      kind: 'traffic',
+      targetKey: 'gone',
+      fingerprint: 'traffic:gone:rpm',
+    });
+
+    await service.resolveForRemovedTargets('ssl', [input.targetKey]);
+
+    const open = rows.filter((row) => row.resolvedAt === null).map((row) => row.fingerprint);
+    expect(open).toEqual([input.fingerprint, 'traffic:gone:rpm']);
+    expect(sent.at(-1)).toMatchObject({ severity: 'info', message: 'No longer tracked.' });
+  });
+});
+
+describe('AlertsService.resolveOthers', () => {
+  it('resolves every open alert on the target except the ones still active', async () => {
+    const { service, rows } = makeService();
+
+    await service.raise({ ...input, fingerprint: 'ssl:api.example.com:443:expiry' });
+    await service.raise({ ...input, fingerprint: 'ssl:api.example.com:443:untrusted', state: 'x' });
+    await service.raise({ ...input, targetKey: 'other:443', fingerprint: 'ssl:other:443:expiry' });
+
+    await service.resolveOthers('ssl', 'api.example.com:443', ['ssl:api.example.com:443:expiry']);
+
+    const open = rows.filter((row) => row.resolvedAt === null).map((row) => row.fingerprint);
+    expect(open).toEqual(['ssl:api.example.com:443:expiry', 'ssl:other:443:expiry']);
+  });
+});

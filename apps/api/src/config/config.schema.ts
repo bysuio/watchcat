@@ -49,10 +49,31 @@ export const sslSchema = z
   })
   .prefault({});
 
+/** A Docker daemon to poll. `unix://` for a mounted socket, `tcp://` or `https://` for a remote one. */
+const dockerHost = z.object({
+  /** Shown in the dashboard and prefixed to container names in alerts, e.g. `app-1/web`. */
+  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, 'letters, digits, `_`, `.` and `-` only'),
+  url: z
+    .string()
+    .regex(/^(unix|tcp|http|https):\/\/.+/, 'must start with unix://, tcp://, http:// or https://'),
+});
+
 export const dockerSchema = z
   .object({
     enabled: z.boolean().default(true),
+    /** Used when `hosts` is empty. */
     socketPath: z.string().default('/var/run/docker.sock'),
+    /**
+     * Daemons to poll instead of `socketPath`. Each one is polled independently, so one being
+     * unreachable does not blind the others. See docs/security.md for the socket-proxy setup
+     * that makes a remote daemon safe to expose.
+     */
+    hosts: z
+      .array(dockerHost)
+      .default([])
+      .refine((hosts) => new Set(hosts.map((h) => h.name)).size === hosts.length, {
+        message: 'host names must be unique',
+      }),
     intervalSeconds: z.number().int().min(5).default(30),
     /** Glob patterns matched against container names. */
     include: z.array(z.string()).default(['*']),
@@ -108,4 +129,5 @@ export const watchcatConfigSchema = z.object({
 
 export type WatchcatConfig = z.infer<typeof watchcatConfigSchema>;
 export type SslTargetConfig = WatchcatConfig['ssl']['targets'][number];
+export type DockerHostConfig = WatchcatConfig['docker']['hosts'][number];
 export type TrafficTargetConfig = WatchcatConfig['traffic']['targets'][number];

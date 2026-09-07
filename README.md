@@ -51,6 +51,9 @@ deploy, not an incident. An unhealthy container has to fail two consecutive poll
 alerts, so an ordinary restart stays quiet. If watchcat cannot reach the socket at all, that
 raises its own critical alert: being blind is worse than any single unhealthy container.
 
+Containers on other servers can be watched too: list their daemons under `docker.hosts` and put
+a read-only socket proxy in front of each one ([docs/configuration.md](docs/configuration.md#containers-on-other-servers)).
+
 ### Request counts per container
 
 Reads the access log nginx already writes. watchcat is **not** in the request path, so it cannot
@@ -191,7 +194,8 @@ MySQL or Postgres later is a provider change plus a fresh migration.
 
 Being clear about what this will never be saves everyone time:
 
-- **Multi-host fleets.** One server, one watchcat. No federation, no remote agents.
+- **Fleets.** No agents, no federation. `docker.hosts` polls a handful of daemons you name; it
+  is not discovery, and TLS expiry and request counts stay per-server.
 - **A metrics platform.** No CPU/memory/disk time series, no custom metrics, no query language.
 - **A general alerting router.** No paging schedules, escalation policies, or on-call rotation.
 - **Authentication.** See below.
@@ -260,7 +264,7 @@ Good first issues: additional notifier channels (Telegram, generic webhook, SMTP
 ## Known limitations
 
 - No authentication on the dashboard or API.
-- Single host only.
+- Request counting reads a local nginx log, so it covers the server watchcat runs on only.
 - The API image is \~860 MB; most of it is the Prisma CLI needed to run migrations at startup.
 - Configuration is reloaded on restart, not on file change.
 

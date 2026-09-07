@@ -8,6 +8,8 @@ x-logging: &logging
 
 services:
   api:
+    # Pinned so a prebuilt image loaded by build.sh is picked up regardless of directory name.
+    image: watchcat-api
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -39,6 +41,7 @@ services:
       start_period: 20s
 
   web:
+    image: watchcat-web
     build:
       context: .
       dockerfile: apps/web/Dockerfile

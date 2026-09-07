@@ -1,8 +1,8 @@
 'use client';
 
-import { BellRing, Send } from 'lucide-react';
+import { BellRing, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { type Alert, post, usePoll } from '@/lib/api';
+import { type Alert, del, post, usePoll } from '@/lib/api';
 import { formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
@@ -16,10 +16,12 @@ const SEVERITY_TONE: Record<Alert['severity'], Tone> = {
 };
 
 export function AlertFeed() {
-  const { data, refresh } = usePoll<{ items: Alert[]; activeCount: number; channels: string[] }>(
-    '/api/alerts?limit=40',
-    10_000,
-  );
+  const { data, refresh } = usePoll<{
+    items: Alert[];
+    activeCount: number;
+    resolvedCount: number;
+    channels: string[];
+  }>('/api/alerts?limit=40', 10_000);
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -51,8 +53,19 @@ export function AlertFeed() {
     }
   }
 
+  async function dismiss(path: string) {
+    setFailure(null);
+    try {
+      await del(path);
+      refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
+    }
+  }
+
   const items = data?.items ?? [];
   const channels = data?.channels ?? [];
+  const resolvedCount = data?.resolvedCount ?? 0;
 
   return (
     <Card>
@@ -71,6 +84,15 @@ export function AlertFeed() {
           <div className="flex items-center gap-2">
             {sent ? <span className="text-xs text-good">{sent}</span> : null}
             <ActionError message={failure} />
+            <Button
+              variant="ghost"
+              onClick={() => void dismiss('/api/alerts/resolved')}
+              disabled={resolvedCount === 0}
+              title="Remove every resolved alert from the history"
+            >
+              <Trash2 aria-hidden className="size-3.5" />
+              Clear resolved
+            </Button>
             <Button onClick={sendTest} disabled={sending || channels.length === 0}>
               <Send aria-hidden className="size-3.5" />
               Test alert
@@ -100,6 +122,17 @@ export function AlertFeed() {
                   {alert.notifiedAt ? '' : ' · not delivered'}
                 </p>
               </div>
+              {alert.resolvedAt ? (
+                <button
+                  type="button"
+                  aria-label="Dismiss alert"
+                  title="Dismiss"
+                  className="self-start rounded p-1 text-ink-muted hover:bg-hairline hover:text-ink"
+                  onClick={() => void dismiss(`/api/alerts/${alert.id}`)}
+                >
+                  <X aria-hidden className="size-3.5" />
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>

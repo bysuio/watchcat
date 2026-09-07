@@ -65,6 +65,39 @@ you keep there for the compose CLI itself applies to watchcat too, and usually p
 that does not exist inside the container. watchcat logs a warning at startup whenever
 `DOCKER_HOST` is in effect, so check `docker compose logs api` if container polling fails.
 
+## Remote hosts
+
+The same proxy is what makes `docker.hosts` safe. Run it on each application server, bound to
+an address only the watchcat server can reach — a private interface, a WireGuard or Tailscale
+address, or a public one behind a firewall rule that allows watchcat's IP alone:
+
+```yaml
+# on the application server
+services:
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy
+    environment:
+      CONTAINERS: 1
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - '10.0.0.11:2375:2375'   # private address only — never 0.0.0.0
+    restart: unless-stopped
+```
+
+```yaml
+# watchcat.yml on the watchcat server
+docker:
+  hosts:
+    - name: app-1
+      url: tcp://10.0.0.11:2375
+```
+
+The proxy answers only `GET /containers/*`, so a leaked address lets someone list your
+containers, not start or exec into them. Without the proxy a plain `tcp://` daemon is root on
+that server for anyone who can reach the port.
+
 ## Running as root
 
 The API container runs as root so it can read the Docker socket and nginx's log directory

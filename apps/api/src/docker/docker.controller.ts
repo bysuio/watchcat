@@ -11,7 +11,9 @@ export class DockerController {
 
   @Get()
   async list() {
-    const items = await this.prisma.containerStatus.findMany({ orderBy: [{ name: 'asc' }] });
+    const items = await this.prisma.containerStatus.findMany({
+      orderBy: [{ host: 'asc' }, { name: 'asc' }],
+    });
     return { items, ...this.docker.status };
   }
 
@@ -29,9 +31,9 @@ export class DockerController {
     return { ok: true, ...this.docker.status };
   }
 
-  @Delete(':name')
-  async forget(@Param('name') name: string) {
-    await this.docker.forget(name);
+  @Delete(':host/:name')
+  async forget(@Param('host') host: string, @Param('name') name: string) {
+    await this.docker.forget(host, name);
     return { ok: true };
   }
 }

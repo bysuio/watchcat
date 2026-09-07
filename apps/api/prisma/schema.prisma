@@ -42,7 +42,9 @@ model CertStatus {
 /// the same name, and treating that as "the old one vanished" would alert on every deploy.
 model ContainerStatus {
   id           Int       @id @default(autoincrement())
-  name         String    @unique
+  /// The `docker.hosts[].name` this was seen on, or `local` when polling `docker.socketPath`.
+  host         String    @default("local")
+  name         String
   containerId  String
   image        String
   /// running | exited | restarting | paused | created | missing
@@ -55,11 +57,14 @@ model ContainerStatus {
   /// Consecutive bad polls. Alerts fire once this reaches docker.failuresBeforeAlert.
   failStreak   Int       @default(0)
   checkedAt    DateTime  @default(now())
+
+  @@unique([host, name])
 }
 
 /// A state transition worth showing in the UI (running -> exited, healthy -> unhealthy, ...).
 model ContainerEvent {
   id          Int      @id @default(autoincrement())
+  host        String   @default("local")
   containerId String
   name        String
   from        String

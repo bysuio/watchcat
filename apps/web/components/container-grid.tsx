@@ -39,10 +39,10 @@ export function ContainerGrid() {
     }
   }
 
-  async function forget(name: string) {
+  async function forget(host: string, name: string) {
     setFailure(null);
     try {
-      await del(`/api/containers/${encodeURIComponent(name)}`);
+      await del(`/api/containers/${encodeURIComponent(host)}/${encodeURIComponent(name)}`);
       refresh();
     } catch (cause) {
       setFailure(messageOf(cause));
@@ -50,6 +50,9 @@ export function ContainerGrid() {
   }
 
   const items = data?.items ?? [];
+  // The default socket is stored as `local`; only a configured `docker.hosts` list makes the
+  // host worth showing.
+  const showHost = items.some((container) => container.host !== 'local');
 
   return (
     <Card>
@@ -77,6 +80,7 @@ export function ContainerGrid() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate font-medium text-ink" title={container.name}>
+                      {showHost ? <span className="text-ink-muted">{container.host}/</span> : null}
                       {container.name}
                     </p>
                     <p className="truncate text-xs text-ink-muted" title={container.image}>
@@ -107,7 +111,7 @@ export function ContainerGrid() {
                   <Button
                     variant="ghost"
                     className="mt-2 -ml-2"
-                    onClick={() => void forget(container.name)}
+                    onClick={() => void forget(container.host, container.name)}
                   >
                     <Trash2 aria-hidden className="size-3.5" />
                     Forget this container

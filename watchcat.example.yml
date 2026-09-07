@@ -45,7 +45,16 @@ ssl:
 # ---------------------------------------------------------------------------
 docker:
   enabled: true
+  # The socket mounted into the watchcat container. Used when `hosts` is empty.
   socketPath: /var/run/docker.sock
+  # Poll these daemons instead — e.g. application servers watchcat does not run on. Each needs
+  # a socket proxy bound to a private address (docs/security.md). Containers are then named
+  # `app-1/web`. `unix://`, `tcp://` and `https://` are accepted.
+  # hosts:
+  #   - name: app-1
+  #     url: tcp://10.0.0.11:2375
+  #   - name: app-2
+  #     url: tcp://10.0.0.12:2375
   intervalSeconds: 30
   # Container names, `*` allowed. Excludes win over includes.
   include: ['*']

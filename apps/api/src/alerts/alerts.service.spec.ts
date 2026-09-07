@@ -30,7 +30,10 @@ function fakePrisma() {
         return false;
       }
     }
-    if ('resolvedAt' in where && where.resolvedAt === null && row.resolvedAt !== null) return false;
+    if ('resolvedAt' in where) {
+      const wantResolved = where.resolvedAt !== null; // `null` or `{ not: null }`
+      if ((row.resolvedAt !== null) !== wantResolved) return false;
+    }
     if ('kind' in where && row.kind !== where.kind) return false;
     if ('targetKey' in where) {
       const tk = where.targetKey as string | { notIn: string[] };
@@ -66,6 +69,19 @@ function fakePrisma() {
       if (!row) throw new Error(`no row ${where.id}`);
       Object.assign(row, data);
       return row;
+    }),
+    findUnique: vi.fn(
+      async ({ where }: { where: { id: number } }) => rows.find((r) => r.id === where.id) ?? null,
+    ),
+    delete: vi.fn(async ({ where }: { where: { id: number } }) => {
+      const index = rows.findIndex((r) => r.id === where.id);
+      if (index === -1) throw new Error(`no row ${where.id}`);
+      return rows.splice(index, 1)[0];
+    }),
+    deleteMany: vi.fn(async ({ where }: { where: Record<string, unknown> }) => {
+      const hit = rows.filter((row) => matches(row, where));
+      for (const row of hit) rows.splice(rows.indexOf(row), 1);
+      return { count: hit.length };
     }),
     updateMany: vi.fn(
       async ({ where, data }: { where: Record<string, unknown>; data: Partial<Row> }) => {
@@ -276,5 +292,36 @@ describe('AlertsService.resolveOthers', () => {
 
     const open = rows.filter((row) => row.resolvedAt === null).map((row) => row.fingerprint);
     expect(open).toEqual(['ssl:api.example.com:443:expiry', 'ssl:other:443:expiry']);
+  });
+});
+
+describe('AlertsService.dismiss / clearResolved', () => {
+  it('removes a resolved alert and refuses an active one', async () => {
+    const { service, rows } = makeService();
+
+    await service.raise(input);
+    await service.raise({ ...input, targetKey: 'other:443', fingerprint: 'ssl:other:443:expiry' });
+    await service.resolve('ssl:other:443:expiry');
+    const [active, resolved] = rows;
+
+    // Deleting the open row would make the next poll raise it again as a brand-new incident.
+    await expect(service.dismiss(active.id)).rejects.toThrow(/still active/);
+    await expect(service.dismiss(999)).rejects.toThrow(/No alert/);
+
+    await service.dismiss(resolved.id);
+    expect(rows.map((row) => row.id)).toEqual([active.id]);
+  });
+
+  it('clears every resolved alert and leaves the active ones', async () => {
+    const { service, rows } = makeService();
+
+    await service.raise(input);
+    await service.raise({ ...input, targetKey: 'a:443', fingerprint: 'ssl:a:443:expiry' });
+    await service.raise({ ...input, targetKey: 'b:443', fingerprint: 'ssl:b:443:expiry' });
+    await service.resolve('ssl:a:443:expiry');
+    await service.resolve('ssl:b:443:expiry');
+
+    expect(await service.clearResolved()).toEqual({ removed: 2 });
+    expect(rows.map((row) => row.fingerprint)).toEqual([input.fingerprint]);
   });
 });

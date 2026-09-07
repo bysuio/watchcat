@@ -43,6 +43,15 @@ A condition is identified by a **fingerprint** (for example `ssl:api.example.com
 This is why a certificate quietly counting down does not notify you every day, but crossing
 each threshold does.
 
+### Clearing the history
+
+Resolved alerts stay in the dashboard feed until you remove them: the **×** on one entry, or
+**Clear resolved** for all of them (`DELETE /api/alerts/:id` and `DELETE /api/alerts/resolved`).
+An alert that is still active cannot be dismissed — the stored row is what tells watchcat the
+incident is already known, so deleting it would only bring the alert, and the notification,
+straight back on the next poll. Fix the cause, or **Forget** a container you removed on
+purpose, and it resolves itself. Resolved alerts older than 90 days are pruned automatically.
+
 ## `ssl`
 
 | Key | Default | Meaning |
@@ -79,7 +88,8 @@ for the first cron.
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | |
-| `socketPath` | `/var/run/docker.sock` | Ignored while the `DOCKER_HOST` environment variable is set (see [security.md](./security.md)) |
+| `socketPath` | `/var/run/docker.sock` | Used when `hosts` is empty. Ignored while the `DOCKER_HOST` environment variable is set (see [security.md](./security.md)) |
+| `hosts` | `[]` | Daemons to poll instead of `socketPath`, each `{ name, url }`. See below |
 | `intervalSeconds` | `30` | |
 | `include` | `['*']` | Container names, `*` glob |
 | `exclude` | `[]` | Wins over `include` |
@@ -95,6 +105,34 @@ reported as one disappearing. A container that really does vanish raises an aler
 
 If watchcat cannot reach the Docker socket at all it raises its own critical alert — being
 blind is worse than any single unhealthy container.
+
+### Containers on other servers
+
+`hosts` lets one watchcat poll several Docker daemons, for example the application servers it
+is not running on:
+
+```yaml
+docker:
+  hosts:
+    - name: app-1
+      url: tcp://10.0.0.11:2375
+    - name: app-2
+      url: tcp://10.0.0.12:2375
+    - name: local                     # the socket mounted into watchcat itself, if you want it too
+      url: unix:///var/run/docker.sock
+```
+
+`url` accepts `unix://`, `tcp://` (plain HTTP, port 2375 by default) and `https://` (port 2376).
+`include`/`exclude` apply on every host. Each host is polled independently: one being unreachable
+raises its own "cannot reach the Docker daemon on app-1" alert and does not stop the others.
+
+Containers are then identified as `host/name` — `app-1/web` in the dashboard, in alerts and in
+the **Forget** API — so two servers each running a `web` container stay apart. Without `hosts`
+nothing changes: containers keep their bare names and the stored host is `local`.
+
+Never expose a Docker daemon's TCP port to the internet: it is root on that server. Put
+`tecnativa/docker-socket-proxy` in front of it on the application server and bind it to a
+private network only — [security.md](./security.md#remote-hosts) has the compose snippet.
 
 ## `traffic`
 

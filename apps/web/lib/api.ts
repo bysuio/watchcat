@@ -64,6 +64,8 @@ export interface CertStatus {
 
 export interface ContainerStatus {
   id: number;
+  /** `docker.hosts[].name`, or `local` for the default socket. */
+  host: string;
   name: string;
   containerId: string;
   image: string;

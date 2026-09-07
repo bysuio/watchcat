@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { Alert, Prisma } from '../generated/prisma/client.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -135,6 +135,30 @@ export class AlertsService {
     for (const alert of open) {
       await this.resolve(alert.fingerprint, message);
     }
+  }
+
+  /**
+   * Removes one alert from the history.
+   *
+   * Refused while the alert is still open: the row is what stops `raise()` from treating the
+   * next poll as a brand-new incident, so deleting it would only bring the alert — and the
+   * notification — straight back. Fix the cause, or Forget the container, and it resolves.
+   */
+  async dismiss(id: number): Promise<void> {
+    const alert = await this.prisma.alert.findUnique({ where: { id } });
+    if (!alert) throw new NotFoundException(`No alert with id ${id}.`);
+    if (alert.resolvedAt === null) {
+      throw new ConflictException(
+        'This alert is still active. It can be dismissed once the condition is resolved.',
+      );
+    }
+    await this.prisma.alert.delete({ where: { id } });
+  }
+
+  /** Removes every resolved alert from the history. */
+  async clearResolved(): Promise<{ removed: number }> {
+    const { count } = await this.prisma.alert.deleteMany({ where: { resolvedAt: { not: null } } });
+    return { removed: count };
   }
 
   /** Sends a one-off message without recording an incident. Used by the "test alert" button. */

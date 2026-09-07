@@ -1,8 +1,9 @@
 'use client';
 
-import { RefreshCw, Trash2 } from 'lucide-react';
+import { RefreshCw, Search, Server, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { type ContainerStatus, del, post, usePoll } from '@/lib/api';
+import { groupByHost, type HostGroup, matchesQuery } from '@/lib/containers';
 import { formatSince, formatUptime } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
@@ -25,6 +26,8 @@ export function ContainerGrid() {
   );
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [hostFilter, setHostFilter] = useState<string | null>(null);
 
   async function pollNow() {
     setBusy(true);
@@ -51,8 +54,16 @@ export function ContainerGrid() {
 
   const items = data?.items ?? [];
   // The default socket is stored as `local`; only a configured `docker.hosts` list makes the
-  // host worth showing.
+  // host worth showing, and worth grouping and filtering by.
   const showHost = items.some((container) => container.host !== 'local');
+  const hosts = groupByHost(items);
+  // A host removed from the config takes its chip with it; the filter must not outlive the chip.
+  const activeHost = hosts.some((group) => group.host === hostFilter) ? hostFilter : null;
+  const visible = items.filter(
+    (container) =>
+      (activeHost === null || container.host === activeHost) && matchesQuery(container, query),
+  );
+  const groups = groupByHost(visible);
 
   return (
     <Card>
@@ -72,56 +83,148 @@ export function ContainerGrid() {
       {items.length === 0 ? (
         <Empty>No containers matched. Check `docker.include` and that the socket is mounted.</Empty>
       ) : (
-        <ul className="grid gap-px bg-hairline sm:grid-cols-2 xl:grid-cols-3">
-          {items.map((container) => {
-            const status = stateTone(container);
-            return (
-              <li key={container.id} className="group bg-surface p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-ink" title={container.name}>
-                      {showHost ? <span className="text-ink-muted">{container.host}/</span> : null}
-                      {container.name}
-                    </p>
-                    <p className="truncate text-xs text-ink-muted" title={container.image}>
-                      {container.image}
-                    </p>
-                  </div>
-                  <Badge tone={status.tone}>{status.label}</Badge>
-                </div>
-
-                <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
-                  <div>
-                    <dt className="text-ink-muted">Uptime</dt>
-                    <dd className="tabular text-ink-2">
-                      {container.state === 'running' ? formatUptime(container.startedAt) : '—'}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-ink-muted">Restarts</dt>
-                    <dd className="tabular text-ink-2">{container.restartCount}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-ink-muted">Checked</dt>
-                    <dd className="text-ink-2">{formatSince(container.checkedAt)}</dd>
-                  </div>
-                </dl>
-
-                {container.state === 'missing' ? (
+        <>
+          <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-4 py-2">
+            <label className="relative min-w-48 flex-1">
+              <Search
+                aria-hidden
+                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted"
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={
+                  showHost ? 'Search by name, image, or host' : 'Search by name or image'
+                }
+                aria-label="Search containers"
+                className="h-8 w-full rounded-md border border-hairline bg-transparent pr-2 pl-8 text-xs text-ink placeholder:text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-series-1"
+              />
+            </label>
+            {showHost ? (
+              <fieldset className="flex flex-wrap items-center gap-1">
+                <legend className="sr-only">Filter by host</legend>
+                <Button active={activeHost === null} onClick={() => setHostFilter(null)}>
+                  All
+                  <span className="tabular text-ink-muted">{items.length}</span>
+                </Button>
+                {hosts.map((group) => (
                   <Button
-                    variant="ghost"
-                    className="mt-2 -ml-2"
-                    onClick={() => void forget(container.host, container.name)}
+                    key={group.host}
+                    active={activeHost === group.host}
+                    onClick={() => setHostFilter(group.host)}
                   >
-                    <Trash2 aria-hidden className="size-3.5" />
-                    Forget this container
+                    {group.host}
+                    <span className="tabular text-ink-muted">{group.items.length}</span>
+                    {group.failing > 0 ? (
+                      <span className="tabular text-critical">· {group.failing} failing</span>
+                    ) : null}
                   </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                ))}
+              </fieldset>
+            ) : null}
+          </div>
+
+          {visible.length === 0 ? (
+            <Empty>
+              No containers match “{query.trim()}”{activeHost ? ` on ${activeHost}` : ''}.
+            </Empty>
+          ) : showHost ? (
+            <div className="divide-y divide-hairline">
+              {groups.map((group) => (
+                <HostSection key={group.host} group={group} onForget={forget} />
+              ))}
+            </div>
+          ) : (
+            <ContainerList items={visible} onForget={forget} />
+          )}
+        </>
       )}
     </Card>
+  );
+}
+
+function HostSection({
+  group,
+  onForget,
+}: {
+  group: HostGroup;
+  onForget: (host: string, name: string) => Promise<void>;
+}) {
+  return (
+    <section aria-label={`Containers on ${group.host}`}>
+      <h3 className="flex items-center gap-2 border-b border-hairline bg-plane/60 px-4 py-1.5 text-xs font-medium text-ink-2">
+        <Server aria-hidden className="size-3.5 text-ink-muted" />
+        {group.host}
+        <span className="tabular text-ink-muted">
+          {group.items.length} {group.items.length === 1 ? 'container' : 'containers'}
+        </span>
+        {group.failing > 0 ? (
+          <Badge tone="critical" icon={false}>
+            {group.failing} failing
+          </Badge>
+        ) : null}
+      </h3>
+      <ContainerList items={group.items} onForget={onForget} />
+    </section>
+  );
+}
+
+function ContainerList({
+  items,
+  onForget,
+}: {
+  items: ContainerStatus[];
+  onForget: (host: string, name: string) => Promise<void>;
+}) {
+  return (
+    <ul className="grid gap-px bg-hairline sm:grid-cols-2 xl:grid-cols-3">
+      {items.map((container) => {
+        const status = stateTone(container);
+        return (
+          <li key={container.id} className="group bg-surface p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="truncate font-medium text-ink" title={container.name}>
+                  {container.name}
+                </p>
+                <p className="truncate text-xs text-ink-muted" title={container.image}>
+                  {container.image}
+                </p>
+              </div>
+              <Badge tone={status.tone}>{status.label}</Badge>
+            </div>
+
+            <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+              <div>
+                <dt className="text-ink-muted">Uptime</dt>
+                <dd className="tabular text-ink-2">
+                  {container.state === 'running' ? formatUptime(container.startedAt) : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-ink-muted">Restarts</dt>
+                <dd className="tabular text-ink-2">{container.restartCount}</dd>
+              </div>
+              <div>
+                <dt className="text-ink-muted">Checked</dt>
+                <dd className="text-ink-2">{formatSince(container.checkedAt)}</dd>
+              </div>
+            </dl>
+
+            {container.state === 'missing' ? (
+              <Button
+                variant="ghost"
+                className="mt-2 -ml-2"
+                onClick={() => void onForget(container.host, container.name)}
+              >
+                <Trash2 aria-hidden className="size-3.5" />
+                Forget this container
+              </Button>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

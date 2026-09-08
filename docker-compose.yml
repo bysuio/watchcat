@@ -29,6 +29,20 @@ services:
       # Request counting: point this at the directory holding your nginx access log.
       # Change the left-hand side if your logs live elsewhere.
       - /var/log/nginx:/logs:ro
+      # Host resources for THIS machine. CPU and memory read correctly without any mount —
+      # /proc/stat and /proc/meminfo are not namespaced — but the mount table and every
+      # statfs() call are, so without this the only filesystem visible is the image's own
+      # overlay. `rslave` carries the host's other mounts in; without it only the root
+      # filesystem is measured. If Docker refuses it with "path / is mounted on / but it is not
+      # a shared or slave mount", drop the `bind:` block for a plain `- /:/host:ro`. Remove the
+      # whole entry to skip disk monitoring here; nothing else breaks. Other machines run
+      # watchcat-agent instead (apps/agent/docker-compose.example.yml).
+      - type: bind
+        source: /
+        target: /host
+        read_only: true
+        bind:
+          propagation: rslave
     healthcheck:
       test:
         - CMD

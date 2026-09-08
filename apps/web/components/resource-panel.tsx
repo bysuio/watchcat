@@ -1,0 +1,335 @@
+'use client';
+
+import { Cpu, HardDrive, MemoryStick, RefreshCw, Server } from 'lucide-react';
+import { useState } from 'react';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis } from 'recharts';
+import { type HostMetric, type HostStatus, post, usePoll } from '@/lib/api';
+import { formatBytes, formatSince } from '@/lib/utils';
+import { ActionError, messageOf } from './ui/action-error';
+import { Badge, type Tone } from './ui/badge';
+import { Button } from './ui/button';
+import { Card, CardHeader, Empty } from './ui/card';
+
+interface Band {
+  warnPercent: number;
+  criticalPercent: number;
+}
+
+interface SystemResponse {
+  items: HostStatus[];
+  thresholds: { cpu: Band; memory: Band; disk: Band };
+  lastRunAt: string | null;
+  hosts: number;
+}
+
+const HISTORY_MINUTES = 180;
+
+const TONE_TEXT: Record<Tone, string> = {
+  good: 'text-good',
+  warning: 'text-warning',
+  serious: 'text-serious',
+  critical: 'text-critical',
+  neutral: 'text-ink',
+};
+
+const TONE_BAR: Record<Tone, string> = {
+  good: 'bg-good',
+  warning: 'bg-warning',
+  serious: 'bg-serious',
+  critical: 'bg-critical',
+  neutral: 'bg-ink/30',
+};
+
+/** The same bands the alert rules use, so the colour changes exactly when watchcat would page. */
+function toneFor(percent: number | null, band: Band): Tone {
+  if (percent === null) return 'neutral';
+  if (percent >= band.criticalPercent) return 'critical';
+  if (percent >= band.warnPercent) return 'warning';
+  return 'good';
+}
+
+const TONE_WORD: Record<Tone, string> = {
+  good: 'OK',
+  warning: 'High',
+  serious: 'High',
+  critical: 'Critical',
+  neutral: 'No reading',
+};
+
+/**
+ * One measurement as a number, a word and a bar.
+ *
+ * The word matters: the bar and the figure are both coloured, and colour alone would leave a
+ * red/green reader with no way to tell 88% from 8%.
+ */
+function Meter({
+  icon: Icon,
+  label,
+  percent,
+  tone,
+  caption,
+}: {
+  icon: typeof Cpu;
+  label: string;
+  percent: number | null;
+  tone: Tone;
+  caption: string;
+}) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-medium text-ink-2">
+          <Icon aria-hidden className="size-3.5" />
+          {label}
+        </span>
+        <span className={`tabular text-sm font-semibold ${TONE_TEXT[tone]}`}>
+          {percent === null ? '—' : `${percent.toFixed(1)}%`}
+        </span>
+      </div>
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-ink/8">
+        <div
+          className={`h-full rounded-full ${TONE_BAR[tone]}`}
+          style={{ width: `${percent ?? 0}%` }}
+        />
+      </div>
+      <p className="mt-1 text-xs text-ink-muted">
+        <span className={TONE_TEXT[tone]}>{TONE_WORD[tone]}</span>
+        {caption ? ` · ${caption}` : ''}
+      </p>
+    </div>
+  );
+}
+
+const AXIS = {
+  tick: { fill: 'var(--ink-muted)', fontSize: 11 },
+  tickLine: false,
+  stroke: 'var(--axis)',
+} as const;
+
+/** Recharts replays its draw-in on every poll; without this the chart flickers every 15s. */
+const NO_ANIMATION = { isAnimationActive: false } as const;
+
+function Sparkline({
+  title,
+  points,
+  dataKey,
+}: {
+  title: string;
+  points: { t: number; cpuPercent: number | null; memoryPercent: number | null }[];
+  dataKey: 'cpuPercent' | 'memoryPercent';
+}) {
+  return (
+    <figure>
+      <figcaption className="mb-1.5 text-xs font-medium text-ink-2">{title}</figcaption>
+      <ResponsiveContainer width="100%" height={110}>
+        <AreaChart data={points} margin={{ top: 4, right: 8, bottom: 0, left: -20 }}>
+          <CartesianGrid vertical={false} stroke="var(--grid)" />
+          <XAxis
+            dataKey="t"
+            {...AXIS}
+            axisLine={{ stroke: 'var(--axis)' }}
+            minTickGap={48}
+            tickFormatter={(t: number) =>
+              new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            }
+          />
+          <YAxis {...AXIS} axisLine={false} width={40} domain={[0, 100]} unit="%" />
+          <Area
+            {...NO_ANIMATION}
+            type="monotone"
+            dataKey={dataKey}
+            // A gap is the truth when a host could not be read; joining across it would draw a
+            // straight line through minutes nobody measured.
+            connectNulls={false}
+            stroke="var(--series-1)"
+            strokeWidth={2}
+            fill="var(--series-1)"
+            fillOpacity={0.16}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </figure>
+  );
+}
+
+function uptimeOf(seconds: number | null): string {
+  if (seconds === null) return '—';
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3_600);
+  if (days > 0) return `${days}d ${hours}h`;
+  return `${hours}h ${Math.floor((seconds % 3_600) / 60)}m`;
+}
+
+function HostSection({
+  host,
+  thresholds,
+  history,
+}: {
+  host: HostStatus;
+  thresholds: SystemResponse['thresholds'];
+  history: HostMetric[];
+}) {
+  const points = history
+    .filter((metric) => metric.host === host.host)
+    .map((metric) => ({
+      t: new Date(metric.at).getTime(),
+      cpuPercent: metric.cpuPercent,
+      memoryPercent: metric.memoryPercent,
+    }));
+
+  const memoryUsed =
+    host.memoryTotalBytes !== null && host.memoryAvailableBytes !== null
+      ? host.memoryTotalBytes - host.memoryAvailableBytes
+      : null;
+
+  return (
+    <div className="border-b border-hairline px-4 py-4 last:border-b-0">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+          <Server aria-hidden className="size-4 text-ink-muted" />
+          {host.host}
+          {host.hostname && host.hostname !== host.host ? (
+            <span className="text-xs font-normal text-ink-muted">{host.hostname}</span>
+          ) : null}
+        </h3>
+        <div className="flex items-center gap-2 text-xs text-ink-muted">
+          {host.ok ? (
+            <>
+              <span>
+                {host.cpuCount ?? '?'} core(s) · load {host.load1?.toFixed(2) ?? '—'} · up{' '}
+                {uptimeOf(host.uptimeSeconds)}
+              </span>
+              <Badge tone="good">
+                {host.agentVersion ? `agent ${host.agentVersion}` : 'read directly'}
+              </Badge>
+            </>
+          ) : (
+            <Badge tone="critical">Unreachable</Badge>
+          )}
+        </div>
+      </div>
+
+      {host.ok ? null : (
+        <p className="mb-3 rounded-md bg-critical/8 px-3 py-2 text-xs text-critical">
+          {host.error ?? 'The last read failed.'}
+        </p>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Meter
+          icon={Cpu}
+          label="CPU"
+          percent={host.cpuPercent}
+          tone={toneFor(host.cpuPercent, thresholds.cpu)}
+          caption={
+            host.cpuPercent === null
+              ? 'waiting for a second reading'
+              : `${host.cpuCount ?? '?'} core(s)`
+          }
+        />
+        <Meter
+          icon={MemoryStick}
+          label="Memory"
+          percent={host.memoryPercent}
+          tone={toneFor(host.memoryPercent, thresholds.memory)}
+          caption={
+            memoryUsed !== null && host.memoryTotalBytes !== null
+              ? `${formatBytes(memoryUsed)} of ${formatBytes(host.memoryTotalBytes)} in use`
+              : 'no reading'
+          }
+        />
+      </div>
+
+      {host.disks.length > 0 ? (
+        <ul className="mt-4 grid gap-4 sm:grid-cols-2">
+          {host.disks.map((disk) => (
+            <li key={disk.path}>
+              <Meter
+                icon={HardDrive}
+                label={disk.path}
+                percent={disk.percent}
+                tone={toneFor(disk.percent, thresholds.disk)}
+                caption={`${formatBytes(disk.availableBytes)} free of ${formatBytes(
+                  disk.usedBytes + disk.availableBytes,
+                )}`}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : host.ok ? (
+        <p className="mt-4 text-xs text-ink-muted">
+          No filesystems reported. In a container the host&rsquo;s disks need a bind mount — see{' '}
+          <code>docker-compose.yml</code> for the api service, or the agent&rsquo;s{' '}
+          <code>/host</code> mount.
+        </p>
+      ) : null}
+
+      {points.length > 1 ? (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <Sparkline title="CPU, last 3 hours" points={points} dataKey="cpuPercent" />
+          <Sparkline title="Memory, last 3 hours" points={points} dataKey="memoryPercent" />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function ResourcePanel() {
+  const { data, refresh } = usePoll<SystemResponse>('/api/system', 15_000);
+  const { data: history } = usePoll<{ items: HostMetric[] }>(
+    `/api/system/history?minutes=${HISTORY_MINUTES}`,
+    60_000,
+  );
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  async function pollNow() {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await post('/api/system/poll');
+      refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const hosts = data?.items ?? [];
+
+  return (
+    <Card>
+      <CardHeader
+        title="Host resources"
+        subtitle={`Last read ${formatSince(data?.lastRunAt)}`}
+        action={
+          <div className="flex items-center gap-2">
+            <ActionError message={failure} />
+            <Button onClick={pollNow} disabled={busy}>
+              <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+              {busy ? 'Reading' : 'Read now'}
+            </Button>
+          </div>
+        }
+      />
+      {data && hosts.length > 0 ? (
+        <div>
+          {hosts.map((host) => (
+            <HostSection
+              key={host.host}
+              host={host}
+              thresholds={data.thresholds}
+              history={history?.items ?? []}
+            />
+          ))}
+        </div>
+      ) : (
+        <Empty>
+          No host is reporting resources yet. CPU, memory and disk come from a watchcat-agent on
+          each machine — see <code>docs/security.md</code>.
+        </Empty>
+      )}
+    </Card>
+  );
+}

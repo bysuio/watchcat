@@ -18,6 +18,74 @@ alerts:
 
 Keep secrets in `.env`, not in `watchcat.yml`.
 
+## `hosts`
+
+The machines to watch. Optional: leave it out and watchcat watches the machine it runs on,
+exactly as it always has.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | — | Shown in the dashboard, and prefixed to container names (`app-a/web`) |
+| `agentUrl` | — | Base URL of a [watchcat-agent](#the-agent), e.g. `http://10.0.0.11:9797` |
+| `token` | — | The agent's `WATCHCAT_AGENT_TOKEN` |
+| `url` | — | A Docker daemon or socket proxy: `unix://`, `tcp://` (port 2375), `https://` (2376) |
+
+A host names **one** transport, or neither:
+
+```yaml
+hosts:
+  - name: app-a                        # containers AND resources, one connection
+    agentUrl: http://10.0.0.11:9797
+    token: ${WATCHCAT_AGENT_TOKEN_APP_A}
+  - name: legacy                       # containers only — see below
+    url: tcp://10.0.0.13:2375
+  - name: watchcat-box                 # the machine watchcat runs on, read directly
+```
+
+**Only an agent can report CPU, memory and disk.** The Docker API has no endpoint for
+filesystem usage or host CPU at all — `/info` gives total memory and core count, `/system/df`
+gives Docker's own consumption, and neither is what fills up. A host reached over `url` shows
+containers and nothing else. The reasoning is in
+[decisions/0002-host-agent.md](./decisions/0002-host-agent.md).
+
+Each host is polled independently: one being unreachable raises its own alert and does not stop
+the others.
+
+### The agent
+
+`watchcat-agent` is the single process a watched host runs. It reports container health *and*
+host resources over one read-only endpoint, replacing both a Docker socket proxy and a metrics
+exporter. Deployment, the token, and what it exposes are in
+[security.md](./security.md#the-agent).
+
+The agent holds no policy. It returns raw facts — the container list, `/proc` counters, one
+`statfs()` per filesystem — and every rule (`include`/`exclude`, `failuresBeforeAlert`,
+thresholds) is applied on the watchcat server. Changing a threshold never means redeploying an
+agent.
+
+### Migrating from `docker.hosts`
+
+`docker.hosts` still works and needs no edit. To move a host onto an agent, deploy the agent
+there and change its entry:
+
+```yaml
+# before
+docker:
+  hosts:
+    - name: app-a
+      url: tcp://10.0.0.11:2375
+
+# after
+hosts:
+  - name: app-a
+    agentUrl: http://10.0.0.11:9797
+    token: ${WATCHCAT_AGENT_TOKEN_APP_A}
+```
+
+The name is what identifies the machine, so its containers, history and alerts carry across the
+switch. Setting both `hosts` and `docker.hosts` is accepted but `docker.hosts` is ignored, with
+a warning in the log.
+
 ## `alerts`
 
 | Key | Default | Meaning |
@@ -50,7 +118,8 @@ Resolved alerts stay in the dashboard feed until you remove them: the **×** on 
 An alert that is still active cannot be dismissed — the stored row is what tells watchcat the
 incident is already known, so deleting it would only bring the alert, and the notification,
 straight back on the next poll. Fix the cause, or **Forget** a container you removed on
-purpose, and it resolves itself. Resolved alerts older than 90 days are pruned automatically.
+purpose, and it resolves itself. Resolved alerts older than 90 days are pruned automatically,
+and so is a container that has been missing for 90 days — its alert resolves with it.
 
 ## `ssl`
 
@@ -89,7 +158,7 @@ for the first cron.
 |---|---|---|
 | `enabled` | `true` | |
 | `socketPath` | `/var/run/docker.sock` | Used when `hosts` is empty. Ignored while the `DOCKER_HOST` environment variable is set (see [security.md](./security.md)) |
-| `hosts` | `[]` | Daemons to poll instead of `socketPath`, each `{ name, url }`. See below |
+| `hosts` | `[]` | Daemons to poll instead of `socketPath`, each `{ name, url }`. Superseded by the top-level [`hosts`](#hosts); see below |
 | `intervalSeconds` | `30` | |
 | `include` | `['*']` | Container names, `*` glob |
 | `exclude` | `[]` | Wins over `include` |
@@ -108,8 +177,12 @@ blind is worse than any single unhealthy container.
 
 ### Containers on other servers
 
-`hosts` lets one watchcat poll several Docker daemons, for example the application servers it
-is not running on:
+> Prefer the top-level [`hosts`](#hosts). It takes the same `url`, and can also carry an
+> `agentUrl` that reports CPU, memory and disk from the same machine. `docker.hosts` keeps
+> working unchanged.
+
+`docker.hosts` lets one watchcat poll several Docker daemons, for example the application
+servers it is not running on:
 
 ```yaml
 docker:
@@ -134,9 +207,109 @@ Never expose a Docker daemon's TCP port to the internet: it is root on that serv
 `tecnativa/docker-socket-proxy` in front of it on the application server and bind it to a
 private network only — [security.md](./security.md#remote-hosts) has the compose snippet.
 
+## `system`
+
+Disk, CPU and memory per host. Needs a host that can report them: one with an `agentUrl`, or the
+machine watchcat itself runs on.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | |
+| `intervalSeconds` | `60` | |
+| `retentionDays` | `14` | How long the history behind the dashboard charts is kept |
+| `disk.include` | `['*']` | Mount points to watch, `*` glob |
+| `disk.exclude` | `[]` | Wins over `include` |
+| `disk.warnPercent` | `80` | |
+| `disk.criticalPercent` | `90` | |
+| `cpu.warnPercent` | `85` | |
+| `cpu.criticalPercent` | `95` | |
+| `cpu.forMinutes` | `5` | How long it must hold before alerting; `0` alerts at once |
+| `memory.*` | same as `cpu` | |
+
+Three details decide whether these numbers match the ones you would get by hand:
+
+- **Disk percentages use `df`'s definition** — `used / (used + available)`. ext4 reserves about
+  5% of the blocks for root, and those are neither usable nor counted by `df`. Dividing by the
+  total instead would report ~95% on a disk that is genuinely full, and a 96% threshold would
+  never fire.
+- **Memory is based on `MemAvailable`, not `MemFree`.** Every healthy Linux box looks nearly out
+  of free memory because the page cache is doing its job; `MemAvailable` is the kernel's own
+  estimate of what a new allocation could actually get.
+- **CPU is a delta between two polls**, so the first reading after a restart is blank rather
+  than `0%` — and a reading is never taken across a gap where the host was unreachable, since
+  averaging over minutes nobody measured is not a measurement.
+
+CPU and memory must stay out of band for `forMinutes` before anything is sent: a deploy that
+pins every core for twenty seconds is not an incident. Disk has no such window — a full disk
+does not recover on its own, so waiting only delays the fix.
+
+Crossing from warning into critical re-notifies immediately rather than waiting out
+`alerts.cooldownMinutes`; the situation escalated, it is not a repeat.
+
+### What is watched
+
+Every real filesystem the host has is reported, and `disk.include`/`disk.exclude` decide which
+are charted and alerted on. Pseudo-filesystems (`tmpfs`, `overlay`, `proc`, cgroups, squashfs
+snaps) are dropped before they get that far, and a device mounted twice is counted once — as
+`df` would.
+
+For the machine watchcat runs on, disks need the bind mount in `docker-compose.yml`:
+
+```yaml
+- type: bind
+  source: /
+  target: /host
+  read_only: true
+  bind:
+    propagation: rslave
+```
+
+CPU and memory work without it — `/proc/stat` and `/proc/meminfo` are not namespaced — but the
+mount table and every `statfs()` call are, so without the mount the only filesystem in view is
+the image's own overlay. watchcat logs a warning when it ends up with no filesystems to look at.
+
+`rslave` is what carries the host's *other* mounts in; without it only the root filesystem is
+measured and a separate `/data` disk goes unwatched. Some hosts — Docker Desktop, and anywhere
+`/` is a private mount — reject it outright:
+
+```
+path / is mounted on / but it is not a shared or slave mount
+```
+
+There, use a plain `- /:/host:ro`. The root filesystem is still measured.
+
 ## `traffic`
 
 See [nginx.md](./nginx.md) for the log format and matching rules.
+
+
+### Where the log comes from
+
+Two sources feed the same pipeline, and both hand over complete lines that watchcat then parses,
+matches to targets, buckets and alerts on:
+
+| Source | Set by | Use when |
+|---|---|---|
+| A local file | `traffic.accessLogPath` | nginx runs on the watchcat server itself |
+| An agent | `WATCHCAT_AGENT_ACCESS_LOG` on that host | nginx runs on a machine watchcat watches |
+
+**Do not run both against the same log.** Every request would be counted twice. Set
+`accessLogPath: ''` to turn the local tailer off once the log arrives from an agent
+([decisions/0003](./decisions/0003-agent-access-logs.md)).
+
+The agent ships bytes and never parses them, so `traffic.format` still decides how to read a
+line — one agent serves nginx, Apache, or anything else that appends to a file.
+
+Targets are logical services, not machines: lines from every source land in the same target, so
+two servers behind one name aggregate rather than splitting.
+
+**On a restart watchcat attaches at the end of the file**, exactly as the local tailer does.
+Requests logged while it was down are not counted — replaying them would re-aggregate minutes
+that already hold finished rows and overwrite real history with a partial reading.
+
+Migrating from a syslog pipeline: remove the forwarding first, then point the agent at the log.
+Doing it the other way round double-counts for the overlap, and a short gap loses less than
+corrupt buckets do.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -163,7 +336,8 @@ once per bucket, after that minute is over.
 ## Storage
 
 SQLite, in the `watchcat-data` volume. Retention is enforced every six hours: traffic buckets
-past `retentionDays`, and container events and resolved alerts past 90 days.
+past `traffic.retentionDays`, resource samples past `system.retentionDays`, and container
+events, resolved alerts, and containers still `missing` past 90 days.
 
 To start over:
 

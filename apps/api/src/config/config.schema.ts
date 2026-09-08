@@ -49,10 +49,42 @@ export const sslSchema = z
   })
   .prefault({});
 
-/** A Docker daemon to poll. `unix://` for a mounted socket, `tcp://` or `https://` for a remote one. */
+const hostName = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, 'letters, digits, `_`, `.` and `-` only');
+
+/**
+ * A machine to watch.
+ *
+ * `agentUrl` points at a watchcat-agent, which reports containers *and* host resources over one
+ * connection. `url` points at a bare Docker daemon or socket proxy, which can only ever report
+ * containers — the Docker API exposes no filesystem or CPU usage (docs/decisions/0002). Neither
+ * means "this machine", read directly.
+ */
+const hostEntry = z
+  .object({
+    /** Shown in the dashboard and prefixed to container names in alerts, e.g. `app-1/web`. */
+    name: hostName,
+    /** Base URL of a watchcat-agent, e.g. `http://10.0.0.11:9797`. */
+    agentUrl: z
+      .string()
+      .regex(/^https?:\/\/.+/, 'must start with http:// or https://')
+      .optional(),
+    /** Shared secret the agent was started with (`WATCHCAT_AGENT_TOKEN`). */
+    token: z.string().min(1).optional(),
+    /** A Docker daemon: `unix://` for a mounted socket, `tcp://` or `https://` for a remote one. */
+    url: z
+      .string()
+      .regex(/^(unix|tcp|http|https):\/\/.+/, 'must start with unix://, tcp://, http:// or https://')
+      .optional(),
+  })
+  .refine((host) => !(host.agentUrl && host.url), {
+    message: 'set `agentUrl` (watchcat-agent) or `url` (Docker daemon), not both',
+  });
+
+/** The legacy shape of `docker.hosts[]`, kept working so 0001 configs need no edit. */
 const dockerHost = z.object({
-  /** Shown in the dashboard and prefixed to container names in alerts, e.g. `app-1/web`. */
-  name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, 'letters, digits, `_`, `.` and `-` only'),
+  name: hostName,
   url: z
     .string()
     .regex(/^(unix|tcp|http|https):\/\/.+/, 'must start with unix://, tcp://, http:// or https://'),
@@ -110,6 +142,11 @@ const trafficTarget = z.object({
 export const trafficSchema = z
   .object({
     enabled: z.boolean().default(false),
+    /**
+     * Local file to tail. An empty string turns the local tailer off, which is what you want
+     * once the log arrives from an agent instead — running both would count every request
+     * twice.
+     */
     accessLogPath: z.string().default('/logs/access.log'),
     /** `json` needs the log_format from docs/nginx.md. `combined` is stock nginx. */
     format: z.enum(['json', 'combined']).default('json'),
@@ -120,14 +157,72 @@ export const trafficSchema = z
   })
   .prefault({});
 
+/**
+ * Where to look. Empty means "derive it": from `docker.hosts` when that is set, otherwise a
+ * single implicit local host. Every watcher that is per-machine — containers, resources —
+ * iterates this one list.
+ */
+export const hostsSchema = z
+  .array(hostEntry)
+  .default([])
+  .refine((hosts) => new Set(hosts.map((h) => h.name)).size === hosts.length, {
+    message: 'host names must be unique',
+  });
+
+/** Warn and critical bands for a percentage, with the ordering between them enforced. */
+function thresholds(warn: number, critical: number) {
+  return z
+    .object({
+      warnPercent: z.number().min(1).max(100).default(warn),
+      criticalPercent: z.number().min(1).max(100).default(critical),
+      /**
+       * How long the threshold must hold before alerting. 0 alerts on the first reading.
+       * CPU and memory spike constantly; a disk that is full stays full, which is why disk
+       * has no equivalent.
+       */
+      forMinutes: z.number().int().min(0).default(5),
+    })
+    .prefault({})
+    .refine((band) => band.criticalPercent >= band.warnPercent, {
+      message: '`criticalPercent` must not be below `warnPercent`',
+    });
+}
+
+export const systemSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    intervalSeconds: z.number().int().min(10).default(60),
+    /** How long the CPU and memory history behind the dashboard charts is kept. */
+    retentionDays: z.number().int().positive().default(14),
+    disk: z
+      .object({
+        /** Mount points to watch, `*` allowed. Excludes win over includes. */
+        include: z.array(z.string()).default(['*']),
+        exclude: z.array(z.string()).default([]),
+        warnPercent: z.number().min(1).max(100).default(80),
+        criticalPercent: z.number().min(1).max(100).default(90),
+      })
+      .prefault({})
+      .refine((disk) => disk.criticalPercent >= disk.warnPercent, {
+        message: '`criticalPercent` must not be below `warnPercent`',
+      }),
+    cpu: thresholds(85, 95),
+    memory: thresholds(85, 95),
+  })
+  .prefault({});
+
 export const watchcatConfigSchema = z.object({
+  hosts: hostsSchema,
   alerts: alertsSchema,
   ssl: sslSchema,
   docker: dockerSchema,
+  system: systemSchema,
   traffic: trafficSchema,
 });
 
 export type WatchcatConfig = z.infer<typeof watchcatConfigSchema>;
 export type SslTargetConfig = WatchcatConfig['ssl']['targets'][number];
 export type DockerHostConfig = WatchcatConfig['docker']['hosts'][number];
+export type HostEntryConfig = WatchcatConfig['hosts'][number];
+export type SystemConfig = WatchcatConfig['system'];
 export type TrafficTargetConfig = WatchcatConfig['traffic']['targets'][number];

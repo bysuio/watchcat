@@ -74,6 +74,70 @@ model ContainerEvent {
   @@index([createdAt])
 }
 
+/// Latest resource state for one host, upserted on each poll.
+///
+/// Byte counts are Float, not BigInt: SQLite has no unsigned 64-bit integer, Prisma's BigInt
+/// serialises to a string that every consumer then has to convert back, and a double represents
+/// every integer up to 2^53 exactly — nine petabytes, which no filesystem here will reach.
+model HostStatus {
+  id                   Int      @id @default(autoincrement())
+  /// Matches ContainerStatus.host, so both views of a machine line up.
+  host                 String   @unique
+  /// False when the agent could not be reached or answered something unusable.
+  ok                   Boolean  @default(false)
+  /// Why not, when ok is false.
+  error                String?
+  /// Reported by the agent; blank for the host watchcat reads directly.
+  agentVersion         String?
+  hostname             String?
+  uptimeSeconds        Int?
+  load1                Float?
+  load5                Float?
+  load15               Float?
+  cpuCount             Int?
+  /// Null until two readings exist — usage is a delta, so the first poll cannot produce one.
+  cpuPercent           Float?
+  memoryTotalBytes     Float?
+  memoryAvailableBytes Float?
+  memoryPercent        Float?
+  swapTotalBytes       Float?
+  swapFreeBytes        Float?
+  checkedAt            DateTime @default(now())
+}
+
+/// Latest usage for one filesystem on one host.
+model HostDisk {
+  id             Int      @id @default(autoincrement())
+  host           String
+  /// Mount point as the host sees it, e.g. `/` or `/var/lib/docker`.
+  path           String
+  device         String   @default("")
+  fstype         String   @default("")
+  totalBytes     Float    @default(0)
+  usedBytes      Float    @default(0)
+  availableBytes Float    @default(0)
+  /// df's definition: used / (used + available), so the root reserve does not hide a full disk.
+  percent        Float    @default(0)
+  checkedAt      DateTime @default(now())
+
+  @@unique([host, path])
+}
+
+/// One resource sample per host per poll, kept for the dashboard charts.
+model HostMetric {
+  id            Int      @id @default(autoincrement())
+  host          String
+  at            DateTime @default(now())
+  cpuPercent    Float?
+  memoryPercent Float?
+  /// The fullest watched filesystem at that moment — one line per host stays readable.
+  diskPercent   Float?
+  load1         Float?
+
+  @@index([host, at])
+  @@index([at])
+}
+
 /// One minute of nginx access-log traffic for one configured target.
 model TrafficBucket {
   id          Int      @id @default(autoincrement())

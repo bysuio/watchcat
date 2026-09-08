@@ -3,6 +3,35 @@
 watchcat does not sit in front of your traffic. It reads the access log nginx already writes,
 so nothing is in the request path and watchcat going down cannot take your site down.
 
+## Let the agent write it out for you
+
+On a host running `watchcat-agent`, one command prints the block to paste with that host's real
+paths already filled in:
+
+```bash
+docker exec watchcat-agent watchcat-setup
+```
+
+It reads the container list and each container's mounts to work out which web server is running
+and where its config and logs live, then prints the file to create, the reload command, and the
+`WATCHCAT_AGENT_ACCESS_LOG` value to set. It only prints — the agent never writes a web server's
+configuration or reloads it, because a monitoring agent that can take the site down is a worse
+trade than ten lines of copy-paste.
+
+The rest of this page is the same thing by hand.
+
+### What it can and cannot set up
+
+| Server | |
+|---|---|
+| nginx | Full — host matching, upstream, p95 latency |
+| Apache | Everything except latency: `%T` is whole seconds and `%{ms}T` is milliseconds, neither of which watchcat reads. Request counts, error rates, bytes and host matching all work |
+| Caddy | **Not supported.** Its JSON encoder has fixed field names and core Caddy cannot rename them |
+| Traefik | **Not supported.** Access-log fields can be selected but not renamed |
+
+Caddy and Traefik affect request counting only — container health and host resources work on
+those hosts like any other.
+
 ## 1. Add the log format
 
 Put this in the `http { }` block of `/etc/nginx/nginx.conf`:

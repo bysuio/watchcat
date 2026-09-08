@@ -7,6 +7,29 @@
 # that is not set makes its key disappear, which is how an unset SLACK_WEBHOOK_URL simply means
 # "no Slack". Restart watchcat to reload this file.
 
+# ---------------------------------------------------------------------------
+# The machines to watch
+# ---------------------------------------------------------------------------
+# Optional. Leave it out and watchcat watches the machine it runs on, exactly as before.
+#
+# `agentUrl` points at a watchcat-agent — one container per host that reports container health
+# AND CPU, memory and disk over a single connection (apps/agent/docker-compose.example.yml).
+# `url` points at a bare Docker daemon or socket proxy; that still works, but the Docker API
+# exposes no filesystem or CPU usage, so such a host shows containers only.
+#
+# hosts:
+#   - name: app-a
+#     agentUrl: http://10.0.0.11:9797
+#     token: ${WATCHCAT_AGENT_TOKEN_APP_A}
+#   - name: app-b
+#     agentUrl: http://10.0.0.12:9797
+#     token: ${WATCHCAT_AGENT_TOKEN_APP_B}
+#   # Still on a socket proxy: containers yes, resources no.
+#   - name: legacy
+#     url: tcp://10.0.0.13:2375
+#   # No transport at all means "the machine watchcat itself runs on", read directly.
+#   - name: watchcat-box
+
 alerts:
   slack:
     webhookUrl: ${SLACK_WEBHOOK_URL}
@@ -47,9 +70,8 @@ docker:
   enabled: true
   # The socket mounted into the watchcat container. Used when `hosts` is empty.
   socketPath: /var/run/docker.sock
-  # Poll these daemons instead — e.g. application servers watchcat does not run on. Each needs
-  # a socket proxy bound to a private address (docs/security.md). Containers are then named
-  # `app-1/web`. `unix://`, `tcp://` and `https://` are accepted.
+  # The older way to name remote daemons, kept working. Prefer the top-level `hosts` above:
+  # it takes the same `url`, and can also carry an `agentUrl` that reports resources too.
   # hosts:
   #   - name: app-1
   #     url: tcp://10.0.0.11:2375
@@ -58,11 +80,46 @@ docker:
   intervalSeconds: 30
   # Container names, `*` allowed. Excludes win over includes.
   include: ['*']
-  exclude: ['watchcat-*']
+  # `*-run-*` catches the one-off containers `docker compose run` creates. They are meant to
+  # exit and vanish, so "has disappeared" fires on every one of them. Drop it if you have a
+  # long-lived container whose name really does contain `-run-`.
+  exclude: ['watchcat-*', '*-run-*']
   # Consecutive bad polls before alerting. 2 rides out an ordinary restart.
   failuresBeforeAlert: 2
   # Set false to also alert on running containers that define no HEALTHCHECK.
   treatNoHealthcheckAsOk: true
+
+# ---------------------------------------------------------------------------
+# Host resources: disk, CPU, memory
+# ---------------------------------------------------------------------------
+# Needs a host that can report them: a watchcat-agent, or the machine watchcat runs on. A host
+# reached over `url` has none of these figures to give (docs/decisions/0002-host-agent.md).
+system:
+  enabled: true
+  intervalSeconds: 60
+  # How long the CPU and memory history behind the dashboard charts is kept.
+  retentionDays: 14
+  disk:
+    # Mount points to watch, `*` allowed. Excludes win over includes. Every real filesystem the
+    # host has is reported; this decides which ones are charted and alerted on.
+    include: ['*']
+    exclude: ['/boot*', '/snap/*']
+    # Percentages use df's definition — used / (used + available) — so ext4's root reserve
+    # cannot hide a disk that is actually full.
+    warnPercent: 80
+    criticalPercent: 90
+  cpu:
+    warnPercent: 85
+    criticalPercent: 95
+    # Must hold this long before alerting; a deploy that pins every core for 20s is not an
+    # incident. 0 alerts on the first reading.
+    forMinutes: 5
+  memory:
+    # Based on MemAvailable, not MemFree: a healthy Linux box always looks low on free memory
+    # because the page cache is doing its job.
+    warnPercent: 85
+    criticalPercent: 95
+    forMinutes: 5
 
 # ---------------------------------------------------------------------------
 # Request counting from the nginx access log
@@ -72,6 +129,8 @@ docker:
 # can then only be matched by pathPrefix, and latency is unavailable.
 traffic:
   enabled: false
+  # A file on the watchcat server itself. Set it to '' when the log arrives from an agent
+  # instead (WATCHCAT_AGENT_ACCESS_LOG) — running both counts every request twice.
   accessLogPath: /logs/watchcat.log
   format: json
   retentionDays: 30

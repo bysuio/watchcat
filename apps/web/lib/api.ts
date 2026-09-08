@@ -11,6 +11,20 @@ export interface Overview {
     soonest: { host: string; daysLeft: number | null } | null;
   };
   containers: { enabled: boolean; total: number; ok: number; failing: number };
+  system: {
+    enabled: boolean;
+    total: number;
+    failing: number;
+    /** The busiest host, not an average: one struggling machine must not be averaged away. */
+    cpuPercent: number | null;
+    memoryPercent: number | null;
+    fullestDisk: {
+      host: string;
+      path: string;
+      percent: number;
+      availableBytes: number;
+    } | null;
+  };
   traffic: {
     enabled: boolean;
     format: string;
@@ -36,7 +50,7 @@ export interface Overview {
 
 export interface Alert {
   id: number;
-  kind: 'ssl' | 'container' | 'traffic';
+  kind: 'ssl' | 'container' | 'traffic' | 'system';
   targetKey: string;
   severity: 'critical' | 'warning' | 'info';
   title: string;
@@ -76,6 +90,54 @@ export interface ContainerStatus {
   restartCount: number;
   failStreak: number;
   checkedAt: string;
+}
+
+export interface HostDisk {
+  id: number;
+  host: string;
+  /** Mount point as the host sees it, e.g. `/` or `/var/lib/docker`. */
+  path: string;
+  device: string;
+  fstype: string;
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  percent: number;
+  checkedAt: string;
+}
+
+export interface HostStatus {
+  id: number;
+  host: string;
+  ok: boolean;
+  error: string | null;
+  /** Null for the host watchcat reads directly, without an agent. */
+  agentVersion: string | null;
+  hostname: string | null;
+  uptimeSeconds: number | null;
+  load1: number | null;
+  load5: number | null;
+  load15: number | null;
+  cpuCount: number | null;
+  /** Null on the first reading after a restart: usage is a delta between two polls. */
+  cpuPercent: number | null;
+  memoryTotalBytes: number | null;
+  memoryAvailableBytes: number | null;
+  memoryPercent: number | null;
+  swapTotalBytes: number | null;
+  swapFreeBytes: number | null;
+  checkedAt: string;
+  disks: HostDisk[];
+}
+
+export interface HostMetric {
+  id: number;
+  host: string;
+  at: string;
+  cpuPercent: number | null;
+  memoryPercent: number | null;
+  diskPercent: number | null;
+  load1: number | null;
 }
 
 export interface TrafficPoint {

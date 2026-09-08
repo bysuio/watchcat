@@ -1,10 +1,10 @@
 'use client';
 
 import type { LucideIcon } from 'lucide-react';
-import { Activity, BellRing, Boxes, ShieldCheck } from 'lucide-react';
+import { Activity, BellRing, Boxes, HardDrive, ShieldCheck } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { Overview } from '@/lib/api';
-import { formatNumber } from '@/lib/utils';
+import { formatBytes, formatNumber } from '@/lib/utils';
 import type { Tone } from './ui/badge';
 
 const TONE_TEXT: Record<Tone, string> = {
@@ -47,6 +47,7 @@ function Tile({
 export function StatTiles({ overview }: { overview: Overview | null }) {
   const ssl = overview?.ssl;
   const containers = overview?.containers;
+  const system = overview?.system;
   const traffic = overview?.traffic;
   const alerts = overview?.alerts;
 
@@ -66,6 +67,20 @@ export function StatTiles({ overview }: { overview: Overview | null }) {
         ? 'neutral'
         : 'good';
 
+  // The fullest filesystem across every host, because a fleet's disk health is its worst disk.
+  const disk = system?.fullestDisk ?? null;
+  const diskTone: Tone = !system?.enabled
+    ? 'neutral'
+    : system.failing > 0
+      ? 'critical'
+      : disk === null
+        ? 'neutral'
+        : disk.percent >= 90
+          ? 'critical'
+          : disk.percent >= 80
+            ? 'warning'
+            : 'good';
+
   const alertTone: Tone = !alerts
     ? 'neutral'
     : alerts.critical > 0
@@ -75,7 +90,7 @@ export function StatTiles({ overview }: { overview: Overview | null }) {
         : 'good';
 
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
       <Tile
         icon={ShieldCheck}
         label="Certificates"
@@ -104,6 +119,21 @@ export function StatTiles({ overview }: { overview: Overview | null }) {
             : containers.failing > 0
               ? `${containers.failing} unhealthy or stopped`
               : 'All healthy'
+        }
+      />
+      <Tile
+        icon={HardDrive}
+        label="Disk"
+        value={disk ? `${disk.percent.toFixed(0)}%` : '—'}
+        tone={diskTone}
+        caption={
+          !system?.enabled
+            ? 'Resource monitoring off'
+            : system.failing > 0
+              ? `${system.failing} host(s) unreachable`
+              : disk === null
+                ? 'No host reporting'
+                : `${formatBytes(disk.availableBytes)} free on ${disk.host}:${disk.path}`
         }
       />
       <Tile

@@ -1,4 +1,4 @@
-export type AlertKind = 'ssl' | 'container' | 'traffic';
+export type AlertKind = 'ssl' | 'container' | 'traffic' | 'system';
 export type AlertSeverity = 'critical' | 'warning' | 'info';
 
 export interface AlertInput {

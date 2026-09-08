@@ -16,11 +16,19 @@ RUN apt-get update \
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/api/package.json apps/api/
+COPY apps/agent/package.json apps/agent/
 COPY apps/web/package.json apps/web/
-RUN pnpm install --filter @watchcat/api --frozen-lockfile
+COPY packages/host-metrics/package.json packages/host-metrics/
+# The trailing `...` pulls in workspace dependencies. Without it the @watchcat/host-metrics
+# link is missing and the api build fails on an unresolved import — which a local `pnpm build`
+# never reproduces, because there the symlink is already in node_modules.
+RUN pnpm install --filter @watchcat/api... --frozen-lockfile
 
+COPY packages/host-metrics packages/host-metrics
 COPY apps/api apps/api
-RUN pnpm --filter @watchcat/api run build
+# The shared package emits the .d.ts the api compiles against, so it has to go first.
+RUN pnpm --filter @watchcat/host-metrics run build \
+  && pnpm --filter @watchcat/api run build
 
 # `pnpm deploy --legacy` writes a self-contained, hoisted node_modules tree that survives being
 # copied into another stage — pnpm's symlinked store does not.

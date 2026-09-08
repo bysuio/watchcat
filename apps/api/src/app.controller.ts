@@ -23,9 +23,12 @@ export class AppController {
   /** Everything the dashboard needs for its header, in one request. */
   @Get('overview')
   async overview() {
-    const [certs, containers, activeAlerts, recentAlerts, recentTraffic] = await Promise.all([
+    const [certs, containers, hostStates, hostDisks, activeAlerts, recentAlerts, recentTraffic] =
+      await Promise.all([
       this.prisma.certStatus.findMany({ orderBy: { daysLeft: 'asc' } }),
       this.prisma.containerStatus.findMany(),
+      this.prisma.hostStatus.findMany(),
+      this.prisma.hostDisk.findMany({ orderBy: { percent: 'desc' }, take: 1 }),
       this.prisma.alert.findMany({ where: { resolvedAt: null } }),
       this.prisma.alert.findMany({ orderBy: { createdAt: 'desc' }, take: 5 }),
       this.prisma.trafficBucket.aggregate({
@@ -35,6 +38,14 @@ export class AppController {
     ]);
 
     const soonest = certs.find((cert) => cert.daysLeft !== null) ?? null;
+    const fullest = hostDisks[0] ?? null;
+    // The busiest host is what the tile shows: one number for a fleet has to be the worst one,
+    // or a single struggling machine disappears into an average.
+    const peak = (pick: (host: (typeof hostStates)[number]) => number | null): number | null =>
+      hostStates.reduce<number | null>((worst, host) => {
+        const value = pick(host);
+        return value === null ? worst : worst === null ? value : Math.max(worst, value);
+      }, null);
 
     return {
       ssl: {
@@ -51,6 +62,19 @@ export class AppController {
         total: containers.length,
         ok: containers.filter((c) => c.ok).length,
         failing: containers.filter((c) => !c.ok).length,
+      },
+      system: {
+        enabled: this.config.system.enabled,
+        total: hostStates.length,
+        failing: hostStates.filter((host) => !host.ok).length,
+        cpuPercent: peak((host) => host.cpuPercent),
+        memoryPercent: peak((host) => host.memoryPercent),
+        fullestDisk: fullest && {
+          host: fullest.host,
+          path: fullest.path,
+          percent: fullest.percent,
+          availableBytes: fullest.availableBytes,
+        },
       },
       traffic: {
         ...this.traffic.status,

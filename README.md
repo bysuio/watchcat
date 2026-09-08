@@ -1,8 +1,8 @@
 <h1 align="center">watchcat</h1>
 
 <p align="center">
-  <strong>Self-hosted monitoring for one on-premise server.</strong><br>
-  TLS expiry, Docker container health, and per-container request counts — in one container, from one YAML file.
+  <strong>Self-hosted monitoring for your on-premise servers.</strong><br>
+  TLS expiry, Docker container health, disk/CPU/memory, and per-container request counts — from one YAML file.
 </p>
 
 <p align="center">
@@ -19,16 +19,19 @@
 
 ## Why
 
-Most server monitoring is built for fleets. If you run **one box** — a VPS, an office server, a
-rack in a closet — Prometheus plus Grafana plus Alertmanager plus exporters is four services and
-a weekend to answer three questions:
+Most server monitoring is built for fleets. If you run **a box or three** — a VPS, an office
+server, a rack in a closet — Prometheus plus Grafana plus Alertmanager plus exporters is four
+services and a weekend to answer four questions:
 
 1. Is a certificate about to expire?
 2. Did a container die or go unhealthy?
-3. How much traffic is each service actually getting, and is any of it failing?
+3. Is a disk filling up, or a machine out of memory?
+4. How much traffic is each service actually getting, and is any of it failing?
 
-watchcat answers exactly those three and stops. One `docker compose up`, one `watchcat.yml`, one
-SQLite file. No agents, no exporters, no scrape config, no query language.
+watchcat answers exactly those four and stops. One `docker compose up`, one `watchcat.yml`, one
+SQLite file — and, on each *other* machine you watch, one small agent, because CPU and disk
+figures exist only inside that host's kernel and nothing exposes them over the network. No
+scrape config, no query language, no second database.
 
 ## What it watches
 
@@ -51,8 +54,66 @@ deploy, not an incident. An unhealthy container has to fail two consecutive poll
 alerts, so an ordinary restart stays quiet. If watchcat cannot reach the socket at all, that
 raises its own critical alert: being blind is worse than any single unhealthy container.
 
-Containers on other servers can be watched too: list their daemons under `docker.hosts` and put
-a read-only socket proxy in front of each one ([docs/configuration.md](docs/configuration.md#containers-on-other-servers)).
+Containers on other servers can be watched too — see [the agent](#the-agent) below.
+
+### Server resources
+
+Disk usage per filesystem, CPU, memory, and load, every 60 seconds. Disk alerts at 80% and 90%
+by default; CPU and memory have to stay high for five minutes before they say anything, because
+a deploy that pins every core for twenty seconds is not an incident.
+
+Three things it gets right that are easy to get wrong:
+
+- **Disk percentages match `df`.** ext4 reserves ~5% of the blocks for root; counting those as
+  usable reports 95% on a disk that is genuinely full.
+- **Memory is based on `MemAvailable`, not free memory.** Every healthy Linux box looks nearly
+  out of free memory, because the page cache is doing its job.
+- **CPU is a delta between two polls**, and never one taken across a gap where the host was
+  unreachable — an average over minutes nobody measured is not a measurement.
+
+### The agent
+
+To watch a machine watchcat does not run on, that machine runs **one** container:
+`watchcat-agent`. It reports container health *and* CPU, memory and disk over a single
+read-only endpoint — it replaces the Docker socket proxy rather than joining it.
+
+```yaml
+# on the watched host
+services:
+  watchcat-agent:
+    image: ghcr.io/your-org/watchcat-agent:latest
+    environment:
+      WATCHCAT_AGENT_TOKEN: ${WATCHCAT_AGENT_TOKEN}
+    ports:
+      - '10.0.0.11:9797:9797'      # an address only watchcat can reach
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /:/host:ro
+```
+
+```yaml
+# watchcat.yml on the watchcat server
+hosts:
+  - name: app-a
+    agentUrl: http://10.0.0.11:9797
+    token: ${WATCHCAT_AGENT_TOKEN_APP_A}
+```
+
+A private address and a token is the whole security model, the same bargain `node_exporter`
+makes — and the payload here is read-only by construction. If the two machines only meet over
+the public internet, put it behind a reverse proxy you already run, or a VPN;
+[security.md](docs/security.md#reaching-it-safely) has both.
+
+The agent holds no policy. It returns raw facts and every rule — which containers matter, which
+mount points to watch, every threshold — stays in `watchcat.yml` on the watchcat server, so
+changing one never means redeploying an agent. It exposes exactly two GET routes and nothing
+that can start, stop or exec into anything, and it refuses to start without a token.
+
+Host resources for the machine watchcat itself runs on need no agent: `/proc` is already the
+host's. A bare Docker daemon or socket proxy (`url:` instead of `agentUrl:`) still works and
+still reports containers, but it can never report resources — the Docker API has no endpoint
+for filesystem usage or host CPU. The reasoning is in
+[docs/decisions/0002-host-agent.md](docs/decisions/0002-host-agent.md).
 
 ### Request counts per container
 
@@ -62,6 +123,10 @@ take your site down, and there is nothing to fail over.
 Requests are matched to targets by `Host`, by upstream address, or by path prefix, then
 aggregated into one-minute buckets with 4xx/5xx counts and p95 latency. Optional rules alert on
 error rate, volume spikes, and a target that normally receives traffic going silent.
+
+For a server watchcat does not run on, the agent serves the log too — one more reason it is the
+only thing a watched host installs. It ships the bytes and nothing else, so the parsing stays
+here and nginx, Apache or anything else that appends to a file all work.
 
 ## Quick start
 
@@ -173,18 +238,24 @@ Full reference: **[docs/configuration.md](docs/configuration.md)**.
 ## Architecture
 
 ```
-                    ┌──────────────┐
-  nginx access log ─┤              │
-  /var/run/docker.sock             │─→ SQLite  ─→ dashboard (Next.js)
-  TLS handshakes  ──┤  watchcat api │
-                    │  (NestJS)    │─→ Slack / Discord
-                    └──────────────┘
+                          ┌───────────────┐
+  nginx access log ───────┤               │
+  /var/run/docker.sock ───┤               │─→ SQLite ─→ dashboard (Next.js)
+  TLS handshakes ─────────┤  watchcat api │
+  /proc, statfs ──────────┤   (NestJS)    │─→ Slack / Discord
+                          │               │
+  watchcat-agent ─────────┤               │
+  (one per other host)    └───────────────┘
 ```
 
-- **`apps/api`** — NestJS 12 (ESM), Prisma 7, SQLite. Three independent collectors feeding a
+- **`apps/api`** — NestJS 12 (ESM), Prisma 7, SQLite. Four independent collectors feeding a
   shared alert router. Each collector fails on its own without taking the others down.
+- **`apps/agent`** — the single process a watched host runs. Plain Node HTTP, no framework;
+  serves one snapshot and holds no state or policy.
 - **`apps/web`** — Next.js 16 dashboard. It proxies `/api/*` to the API at runtime, so there is
   one published port, no CORS configuration, and no API URL baked into the client bundle.
+- **`packages/host-metrics`** — the `/proc` and `statfs` reader, shared by the api and the agent
+  so both compute a percentage the same way.
 
 **SQLite is deliberate.** The whole promise is that this starts with one command, and a separate
 database container would undo that. Write volume is a few dozen rows per minute. Moving to
@@ -194,9 +265,12 @@ MySQL or Postgres later is a provider change plus a fresh migration.
 
 Being clear about what this will never be saves everyone time:
 
-- **Fleets.** No agents, no federation. `docker.hosts` polls a handful of daemons you name; it
-  is not discovery, and TLS expiry and request counts stay per-server.
-- **A metrics platform.** No CPU/memory/disk time series, no custom metrics, no query language.
+- **Fleet discovery.** You name every host in a file. There is no service discovery, no
+  federation, and no auto-registration — it polls a handful of machines you listed. TLS expiry
+  and request counts stay per-server.
+- **A metrics platform.** Resource history is kept for 14 days to draw the dashboard charts and
+  to judge thresholds, and that is the whole of it: no custom metrics, no query language, no
+  per-container resource stats, no long retention.
 - **A general alerting router.** No paging schedules, escalation policies, or on-call rotation.
 - **Authentication.** See below.
 
@@ -265,6 +339,9 @@ Good first issues: additional notifier channels (Telegram, generic webhook, SMTP
 
 - No authentication on the dashboard or API.
 - Request counting reads a local nginx log, so it covers the server watchcat runs on only.
+- Resources on another machine need `watchcat-agent` there; a socket proxy cannot report them.
+- The agent speaks plain HTTP with a bearer token. Keep it on a network you trust, or put a TLS
+  terminator in front.
 - The API image is \~860 MB; most of it is the Prisma CLI needed to run migrations at startup.
 - Configuration is reloaded on restart, not on file change.
 

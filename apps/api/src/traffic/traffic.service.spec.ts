@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertsService } from '../alerts/alerts.service.js';
 import type { WatchcatConfigService } from '../config/config.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import type { AgentClient } from '../hosts/agent.client.js';
+import type { HostsService } from '../hosts/hosts.service.js';
 import { TrafficService } from './traffic.service.js';
 
 const MINUTE_MS = 60_000;
@@ -85,7 +87,14 @@ describe('TrafficService bucket lifecycle', () => {
     vi.useFakeTimers();
     vi.setSystemTime(T0 + 30_000);
     deps = makeDeps();
-    service = new TrafficService(deps.config, deps.prisma, deps.alerts);
+    // No agent hosts: these tests drive `onLine` directly and never start a source.
+    service = new TrafficService(
+      deps.config,
+      deps.prisma,
+      deps.alerts,
+      { hosts: [] } as unknown as HostsService,
+      {} as unknown as AgentClient,
+    );
     // Wire the matchers without starting a real file tailer.
     (service as unknown as { matchers: unknown }).matchers = [
       {

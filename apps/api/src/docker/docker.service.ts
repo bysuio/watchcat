@@ -2,29 +2,24 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import Docker from 'dockerode';
 import { AlertsService } from '../alerts/alerts.service.js';
 import { WatchcatConfigService } from '../config/config.service.js';
-import type { DockerHostConfig } from '../config/config.schema.js';
+import { AgentClient } from '../hosts/agent.client.js';
+import { targetKey, type ResolvedHost } from '../hosts/host.types.js';
+import { HostsService } from '../hosts/hosts.service.js';
+import { HISTORY_RETENTION_DAYS } from '../maintenance/retention.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { matchesAny } from './glob.js';
 
-/** The host name stored for containers seen through `docker.socketPath` (no `docker.hosts`). */
-export const LOCAL_HOST = 'local';
-
-interface DockerHost {
-  name: string;
-  docker: Docker;
-  /** What we dial — shown in the daemon alert so the reader knows which address to check. */
-  endpoint: string;
-  /** Whether `endpoint` is a local socket file (as opposed to a tcp:// or https:// host). */
+/** One machine, plus the Docker client used to reach it when the transport is Docker's own. */
+interface PolledHost {
+  resolved: ResolvedHost;
+  /** null when containers come from a watchcat-agent instead of a Docker daemon. */
+  docker: Docker | null;
+  /** Whether the endpoint is a local socket file (as opposed to a tcp:// or https:// host). */
   endpointIsSocket: boolean;
-  /**
-   * True for the single default host. Its containers keep bare names (`web`, not `local/web`)
-   * so alerts and fingerprints stay identical to what single-host installs have always had.
-   */
-  implicit: boolean;
 }
 
 interface Observation {
-  host: DockerHost;
+  host: ResolvedHost;
   name: string;
   containerId: string;
   image: string;
@@ -36,16 +31,11 @@ interface Observation {
   reason: string | null;
 }
 
-/** Alert target for a container: `web` on the implicit host, `app-1/web` on a configured one. */
-function targetKey(host: DockerHost, name: string): string {
-  return host.implicit ? name : `${host.name}/${name}`;
-}
-
-function daemonFingerprint(host: DockerHost): string {
+function daemonFingerprint(host: ResolvedHost): string {
   return `container:${targetKey(host, '_daemon')}:unreachable`;
 }
 
-/** Turns a `docker.hosts[].url` into dockerode options. Validation of the scheme is the schema's job. */
+/** Turns a Docker daemon url into dockerode options. Validation of the scheme is the schema's job. */
 export function clientOptions(url: string): {
   options: Docker.DockerOptions;
   endpointIsSocket: boolean;
@@ -62,65 +52,42 @@ export function clientOptions(url: string): {
 @Injectable()
 export class DockerService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DockerService.name);
-  private readonly hosts: DockerHost[];
+  private readonly hosts: PolledHost[];
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private lastRunAt: Date | null = null;
+  /** Hosts already logged as not reporting containers, so the notice appears once, not per poll. */
+  private readonly quietHosts = new Set<string>();
 
   constructor(
     private readonly config: WatchcatConfigService,
     private readonly prisma: PrismaService,
     private readonly alerts: AlertsService,
+    hostsService: HostsService,
+    private readonly agents: AgentClient,
   ) {
-    const dockerHost = process.env.DOCKER_HOST?.trim();
-
-    if (config.docker.hosts.length > 0) {
-      if (dockerHost) {
-        this.logger.warn(
-          `DOCKER_HOST=${dockerHost} is set but docker.hosts is configured; ignoring it.`,
-        );
-      }
-      this.hosts = config.docker.hosts.map((host) => this.configuredHost(host));
-      return;
-    }
-
-    // Decide the precedence here rather than leaning on dockerode's: it only ignores an explicit
-    // `socketPath` for tcp:// and ssh:// hosts, so a unix:// DOCKER_HOST would be silently lost.
-    if (dockerHost) {
-      // docker compose forwards the whole .env into this container, so a DOCKER_HOST meant for
-      // the compose CLI on the host lands here too — and points at a socket that does not exist
-      // inside the container. Always say which endpoint won.
-      this.logger.warn(`DOCKER_HOST=${dockerHost} is set; docker.socketPath is ignored.`);
-      this.hosts = [
-        {
-          name: LOCAL_HOST,
-          docker: new Docker(),
-          endpoint: dockerHost,
-          endpointIsSocket: dockerHost.startsWith('unix://'),
-          implicit: true,
-        },
-      ];
-    } else {
-      this.hosts = [
-        {
-          name: LOCAL_HOST,
-          docker: new Docker({ socketPath: config.docker.socketPath }),
-          endpoint: config.docker.socketPath,
-          endpointIsSocket: true,
-          implicit: true,
-        },
-      ];
-    }
+    this.hosts = hostsService.hosts.map((resolved) => this.client(resolved));
   }
 
-  private configuredHost(host: DockerHostConfig): DockerHost {
-    const { options, endpointIsSocket } = clientOptions(host.url);
+  /** Builds the Docker client for a host, or none at all when an agent answers for it. */
+  private client(resolved: ResolvedHost): PolledHost {
+    if (resolved.transport.kind === 'agent') {
+      return { resolved, docker: null, endpointIsSocket: false };
+    }
+
+    if (resolved.transport.kind === 'docker') {
+      const { options, endpointIsSocket } = clientOptions(resolved.transport.url);
+      return { resolved, docker: new Docker(options), endpointIsSocket };
+    }
+
+    // Decide the DOCKER_HOST precedence in the resolver rather than leaning on dockerode's: it
+    // only ignores an explicit `socketPath` for tcp:// and ssh:// hosts, so a unix:// DOCKER_HOST
+    // would be silently lost. An empty options object makes dockerode read DOCKER_HOST itself.
+    const { dockerUrl, dockerSocketPath } = resolved.transport;
     return {
-      name: host.name,
-      docker: new Docker(options),
-      endpoint: host.url,
-      endpointIsSocket,
-      implicit: false,
+      resolved,
+      docker: dockerUrl ? new Docker() : new Docker({ socketPath: dockerSocketPath }),
+      endpointIsSocket: dockerUrl ? dockerUrl.startsWith('unix://') : true,
     };
   }
 
@@ -134,7 +101,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
 
     const intervalMs = this.config.docker.intervalSeconds * 1_000;
     this.logger.log(
-      `Polling ${this.hosts.map((h) => `${h.name} (${h.endpoint})`).join(', ')} ` +
+      `Polling ${this.hosts.map((h) => `${h.resolved.name} (${h.resolved.endpoint})`).join(', ')} ` +
         `every ${this.config.docker.intervalSeconds}s.`,
     );
     // Prune strictly before any poll, the interval included: a poll that ran first would see a
@@ -171,12 +138,26 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async pollHost(host: DockerHost): Promise<void> {
+  private async pollHost(host: PolledHost): Promise<void> {
     try {
       const observations = await this.observe(host);
+
+      // The agent on this host was started with container reporting off. Returning early
+      // matters: falling through would find nothing and page that every container disappeared.
+      if (observations === null) {
+        if (!this.quietHosts.has(host.resolved.name)) {
+          this.quietHosts.add(host.resolved.name);
+          this.logger.log(
+            `${host.resolved.name} reports host resources only (its agent runs with ` +
+              'WATCHCAT_AGENT_DOCKER=false); its containers are not being watched.',
+          );
+        }
+        return;
+      }
+
       await this.alerts.resolve(
-        daemonFingerprint(host),
-        `Reconnected to the Docker daemon at \`${host.endpoint}\`; ` +
+        daemonFingerprint(host.resolved),
+        `Reconnected to the Docker daemon at \`${host.resolved.endpoint}\`; ` +
           `${observations.length} watched container(s).`,
       );
 
@@ -185,10 +166,12 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
         seen.add(observation.name);
         await this.reconcile(observation);
       }
-      await this.reconcileMissing(host, seen);
+      await this.reconcileMissing(host.resolved, seen);
     } catch (error) {
       // A failed poll means we are blind, which is worse than any single unhealthy container.
-      this.logger.error(`Docker poll failed for ${host.name} (${host.endpoint}): ${String(error)}`);
+      this.logger.error(
+        `Docker poll failed for ${host.resolved.name} (${host.resolved.endpoint}): ${String(error)}`,
+      );
       // Raising the alert writes to SQLite, which is itself likely to fail when the host is
       // unhealthy enough to break the Docker poll. `poll()` is called as `void this.poll()`
       // from the interval, so letting that reject would kill the process.
@@ -198,20 +181,26 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async raiseDaemonAlert(host: DockerHost, error: unknown): Promise<void> {
-    const where = host.implicit ? '' : ` on ${host.name}`;
+  private async raiseDaemonAlert(host: PolledHost, error: unknown): Promise<void> {
+    const where = host.resolved.implicit ? '' : ` on ${host.resolved.name}`;
+    const viaAgent = host.resolved.transport.kind === 'agent';
     await this.alerts.raise({
       kind: 'container',
-      targetKey: targetKey(host, '_daemon'),
+      targetKey: targetKey(host.resolved, '_daemon'),
       severity: 'critical',
-      title: `Cannot reach the Docker daemon${where}`,
+      title: viaAgent
+        ? `Cannot reach the watchcat agent${where}`
+        : `Cannot reach the Docker daemon${where}`,
       message:
-        `watchcat could not talk to \`${host.endpoint}\`, so container ` +
+        `watchcat could not talk to \`${host.resolved.endpoint}\`, so container ` +
         `health${where} is not being monitored right now.\nReason: ${String(error)}\n\n` +
-        (host.endpointIsSocket
-          ? 'Check that the socket is mounted into the watchcat container and readable.'
-          : 'Check that the Docker host (or socket proxy) at that address is up and reachable.'),
-      fingerprint: daemonFingerprint(host),
+        (viaAgent
+          ? 'Check that watchcat-agent is running on that host, that the port is reachable, ' +
+            'and that `hosts[].token` matches its WATCHCAT_AGENT_TOKEN.'
+          : host.endpointIsSocket
+            ? 'Check that the socket is mounted into the watchcat container and readable.'
+            : 'Check that the Docker host (or socket proxy) at that address is up and reachable.'),
+      fingerprint: daemonFingerprint(host.resolved),
       state: 'unreachable',
     });
   }
@@ -220,9 +209,9 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
    * Stops tracking containers the current config no longer covers.
    *
    * Config changes only arrive with a restart. Without this, a name added to `docker.exclude`
-   * or a host removed from `docker.hosts` is dropped from the poll, so `reconcileMissing()`
-   * flips it to "missing" and pages a critical alert; and `enabled: false` leaves every row and
-   * open alert active forever.
+   * or a host removed from `hosts` is dropped from the poll, so `reconcileMissing()` flips it
+   * to "missing" and pages a critical alert; and `enabled: false` leaves every row and open
+   * alert active forever.
    */
   private async pruneRemovedContainers(): Promise<void> {
     // No watchcat.yml means "running with defaults" — a mistake to fix, not a decision to forget
@@ -231,7 +220,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const { enabled } = this.config.docker;
-      const hostsByName = new Map(this.hosts.map((host) => [host.name, host]));
+      const hostsByName = new Map(this.hosts.map((host) => [host.resolved.name, host.resolved]));
       const known = await this.prisma.containerStatus.findMany({
         select: { host: true, name: true },
       });
@@ -245,7 +234,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
       }
 
       // The daemon alerts share kind "container"; keep them while polling continues.
-      const daemons = this.hosts.map((host) => targetKey(host, '_daemon'));
+      const daemons = this.hosts.map((host) => targetKey(host.resolved, '_daemon'));
       await this.alerts.resolveForRemovedTargets('container', enabled ? [...kept, ...daemons] : []);
       if (stale.length > 0) {
         await this.prisma.containerStatus.deleteMany({ where: { OR: stale } });
@@ -264,10 +253,42 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     return name !== '' && matchesAny(name, include) && !matchesAny(name, exclude);
   }
 
-  private async observe(host: DockerHost): Promise<Observation[]> {
-    const { treatNoHealthcheckAsOk } = this.config.docker;
-    const list = await host.docker.listContainers({ all: true });
+  /** Null means this host does not report containers at all, which is not a failure. */
+  private async observe(host: PolledHost): Promise<Observation[] | null> {
+    if (host.resolved.transport.kind === 'agent') return this.observeViaAgent(host.resolved);
+    return this.observeViaDocker(host);
+  }
 
+  private async observeViaAgent(host: ResolvedHost): Promise<Observation[] | null> {
+    const snapshot = await this.agents.snapshot(host);
+
+    if (snapshot.containers === null) {
+      // A daemon the agent could not reach is a real outage and belongs in the daemon alert;
+      // container reporting being switched off is a configuration choice and is not.
+      if (snapshot.containerError !== null) throw new Error(snapshot.containerError);
+      return null;
+    }
+
+    return snapshot.containers.filter((facts) => this.isWatched(facts.name)).map((facts) => {
+      const startedAt = facts.startedAt ? new Date(facts.startedAt) : null;
+      return this.judge({
+        host,
+        name: facts.name,
+        containerId: facts.containerId,
+        image: facts.image,
+        state: facts.state,
+        health: facts.health,
+        startedAt: startedAt && !Number.isNaN(startedAt.getTime()) ? startedAt : null,
+        restartCount: facts.restartCount,
+      });
+    });
+  }
+
+  private async observeViaDocker(host: PolledHost): Promise<Observation[]> {
+    const docker = host.docker;
+    if (docker === null) throw new Error(`Host ${host.resolved.name} has no Docker client.`);
+
+    const list = await docker.listContainers({ all: true });
     const watched = list.filter((info) =>
       this.isWatched((info.Names?.[0] ?? '').replace(/^\//, '')),
     );
@@ -276,40 +297,49 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     for (const info of watched) {
       // inspect() is the only source of Health.Status and RestartCount. One call per watched
       // container per poll is acceptable at on-prem container counts.
-      const details = await host.docker.getContainer(info.Id).inspect();
-      const name = details.Name.replace(/^\//, '');
-      const state = details.State.Status;
-      const health = details.State.Health?.Status ?? 'none';
+      const details = await docker.getContainer(info.Id).inspect();
       const startedAt = details.State.StartedAt ? new Date(details.State.StartedAt) : null;
 
-      let ok = true;
-      let reason: string | null = null;
-      if (state !== 'running') {
-        ok = false;
-        reason = `container is ${state}`;
-      } else if (health === 'unhealthy') {
-        ok = false;
-        reason = 'HEALTHCHECK reports unhealthy';
-      } else if (health === 'none' && !treatNoHealthcheckAsOk) {
-        ok = false;
-        reason = 'no HEALTHCHECK defined';
-      }
-
-      observations.push({
-        host,
-        name,
-        containerId: details.Id,
-        image: details.Config.Image,
-        state,
-        health,
-        startedAt: startedAt && !Number.isNaN(startedAt.getTime()) ? startedAt : null,
-        restartCount: details.RestartCount ?? 0,
-        ok,
-        reason,
-      });
+      observations.push(
+        this.judge({
+          host: host.resolved,
+          name: details.Name.replace(/^\//, ''),
+          containerId: details.Id,
+          image: details.Config.Image,
+          state: details.State.Status,
+          health: details.State.Health?.Status ?? 'none',
+          startedAt: startedAt && !Number.isNaN(startedAt.getTime()) ? startedAt : null,
+          restartCount: details.RestartCount ?? 0,
+        }),
+      );
     }
 
     return observations;
+  }
+
+  /**
+   * Decides whether an observed container counts as healthy.
+   *
+   * Deliberately on this side of the wire rather than in the agent: what counts as healthy is
+   * policy, and policy lives in watchcat.yml so that changing it never means redeploying agents.
+   */
+  private judge(facts: Omit<Observation, 'ok' | 'reason'>): Observation {
+    const { treatNoHealthcheckAsOk } = this.config.docker;
+
+    let ok = true;
+    let reason: string | null = null;
+    if (facts.state !== 'running') {
+      ok = false;
+      reason = `container is ${facts.state}`;
+    } else if (facts.health === 'unhealthy') {
+      ok = false;
+      reason = 'HEALTHCHECK reports unhealthy';
+    } else if (facts.health === 'none' && !treatNoHealthcheckAsOk) {
+      ok = false;
+      reason = 'no HEALTHCHECK defined';
+    }
+
+    return { ...facts, ok, reason };
   }
 
   private async reconcile(observation: Observation): Promise<void> {
@@ -400,7 +430,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Alerts on containers we were watching on `host` that are no longer present there at all. */
-  private async reconcileMissing(host: DockerHost, seen: Set<string>): Promise<void> {
+  private async reconcileMissing(host: ResolvedHost, seen: Set<string>): Promise<void> {
     const known = await this.prisma.containerStatus.findMany({ where: { host: host.name } });
 
     for (const container of known) {
@@ -431,16 +461,31 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
           `\`${key}\` was being watched but no longer exists on ` +
           `${host.implicit ? 'this host' : host.name}.\n` +
           'It was removed, renamed, or excluded by config. ' +
-          'Use "Forget" in the dashboard to stop tracking it.',
+          'Use "Forget" in the dashboard to stop tracking it now; otherwise it is dropped ' +
+          `automatically after ${HISTORY_RETENTION_DAYS} days.`,
         fingerprint: `container:${key}:missing`,
         state: 'missing',
       });
     }
   }
 
+  /**
+   * Forgets containers that have been `missing` since before `cutoff`, resolving their alerts.
+   * `checkedAt` is written once when a container goes missing and never touched again while it
+   * stays missing, so it is the "missing since" timestamp.
+   */
+  async forgetMissingBefore(cutoff: Date): Promise<number> {
+    const stale = await this.prisma.containerStatus.findMany({
+      where: { state: 'missing', checkedAt: { lt: cutoff } },
+      select: { host: true, name: true },
+    });
+    for (const row of stale) await this.forget(row.host, row.name);
+    return stale.length;
+  }
+
   /** Stops tracking a container, so a deliberate removal stops alerting. */
   async forget(hostName: string, name: string): Promise<void> {
-    const host = this.hosts.find((h) => h.name === hostName);
+    const host = this.hosts.find((h) => h.resolved.name === hostName)?.resolved;
     // A row from a host that is no longer configured has no live alerts to resolve; prune
     // already took care of them. Only its stored status is left.
     if (host) {

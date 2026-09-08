@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AlertInput } from '../alerts/alert.types.js';
 import type { AlertsService } from '../alerts/alerts.service.js';
 import type { WatchcatConfigService } from '../config/config.service.js';
+import type { AgentClient } from '../hosts/agent.client.js';
+import type { ResolvedHost } from '../hosts/host.types.js';
+import type { HostsService } from '../hosts/hosts.service.js';
+import type { AgentSnapshot } from '../hosts/snapshot.schema.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { clientOptions, DockerService } from './docker.service.js';
 
@@ -14,14 +18,41 @@ const STORED: Row[] = [
   { host: 'local', name: 'watchcat-api' },
 ];
 
+function implicitLocal(): ResolvedHost {
+  return {
+    name: 'local',
+    transport: { kind: 'local', dockerUrl: null, dockerSocketPath: '/var/run/docker.sock' },
+    endpoint: '/var/run/docker.sock',
+    implicit: true,
+  };
+}
+
+function dockerHost(name: string, url: string): ResolvedHost {
+  return { name, transport: { kind: 'docker', url }, endpoint: url, implicit: false };
+}
+
+function agentHost(name: string, agentUrl: string): ResolvedHost {
+  return {
+    name,
+    transport: { kind: 'agent', agentUrl, token: 'token' },
+    endpoint: agentUrl,
+    implicit: false,
+  };
+}
+
+function hostsOf(...hosts: ResolvedHost[]): HostsService {
+  return { hosts } as unknown as HostsService;
+}
+
+const noAgents = { snapshot: vi.fn() } as unknown as AgentClient;
+
 interface DockerOptions {
   enabled: boolean;
   include: string[];
   exclude: string[];
-  hosts?: { name: string; url: string }[];
 }
 
-function makeService(docker: DockerOptions, stored: Row[] = STORED) {
+function makeService(docker: DockerOptions, hosts: ResolvedHost[], stored: Row[] = STORED) {
   const forgotten: Row[] = [];
   const prisma = {
     containerStatus: {
@@ -36,10 +67,10 @@ function makeService(docker: DockerOptions, stored: Row[] = STORED) {
   const alerts = { resolveForRemovedTargets } as unknown as AlertsService;
   const config = {
     sourcePath: '/etc/watchcat/watchcat.yml',
-    docker: { socketPath: '/var/run/docker.sock', hosts: [], ...docker },
+    docker: { socketPath: '/var/run/docker.sock', ...docker },
   } as unknown as WatchcatConfigService;
 
-  const service = new DockerService(config, prisma, alerts);
+  const service = new DockerService(config, prisma, alerts, hostsOf(...hosts), noAgents);
   const prune = () =>
     (service as unknown as { pruneRemovedContainers(): Promise<void> }).pruneRemovedContainers();
 
@@ -48,11 +79,10 @@ function makeService(docker: DockerOptions, stored: Row[] = STORED) {
 
 describe('DockerService boot reconciliation', () => {
   it('forgets containers that the include/exclude rules no longer cover', async () => {
-    const { prune, forgotten, resolveForRemovedTargets } = makeService({
-      enabled: true,
-      include: ['*'],
-      exclude: ['db-*', 'watchcat-*'],
-    });
+    const { prune, forgotten, resolveForRemovedTargets } = makeService(
+      { enabled: true, include: ['*'], exclude: ['db-*', 'watchcat-*'] },
+      [implicitLocal()],
+    );
 
     await prune();
 
@@ -62,11 +92,10 @@ describe('DockerService boot reconciliation', () => {
   });
 
   it('forgets everything, daemon alert included, when monitoring is turned off', async () => {
-    const { prune, forgotten, resolveForRemovedTargets } = makeService({
-      enabled: false,
-      include: ['*'],
-      exclude: [],
-    });
+    const { prune, forgotten, resolveForRemovedTargets } = makeService(
+      { enabled: false, include: ['*'], exclude: [] },
+      [implicitLocal()],
+    );
 
     await prune();
 
@@ -76,15 +105,8 @@ describe('DockerService boot reconciliation', () => {
 
   it('keeps host-prefixed targets for configured hosts and forgets rows from removed hosts', async () => {
     const { prune, forgotten, resolveForRemovedTargets } = makeService(
-      {
-        enabled: true,
-        include: ['*'],
-        exclude: [],
-        hosts: [
-          { name: 'app-1', url: 'tcp://10.0.0.11:2375' },
-          { name: 'app-2', url: 'tcp://10.0.0.12:2375' },
-        ],
-      },
+      { enabled: true, include: ['*'], exclude: [] },
+      [dockerHost('app-1', 'tcp://10.0.0.11:2375'), dockerHost('app-2', 'tcp://10.0.0.12:2375')],
       [
         { host: 'app-1', name: 'web' },
         { host: 'app-2', name: 'web' },
@@ -102,6 +124,73 @@ describe('DockerService boot reconciliation', () => {
       'app-1/_daemon',
       'app-2/_daemon',
     ]);
+  });
+
+  it('keeps tracking a host that moved from a socket proxy to an agent', async () => {
+    const { prune, forgotten } = makeService(
+      { enabled: true, include: ['*'], exclude: [] },
+      [agentHost('app-1', 'http://10.0.0.11:9797')],
+      [{ host: 'app-1', name: 'web' }],
+    );
+
+    await prune();
+
+    // The transport changed, the machine did not — its history must survive the switch.
+    expect(forgotten).toEqual([]);
+  });
+});
+
+describe('DockerService.forgetMissingBefore', () => {
+  it('forgets only rows missing since before the cutoff, and resolves their alerts', async () => {
+    const cutoff = new Date('2026-06-01T00:00:00Z');
+    const rows = [
+      { host: 'local', name: 'old', state: 'missing', checkedAt: new Date('2026-01-01') },
+      { host: 'app-1', name: 'old', state: 'missing', checkedAt: new Date('2026-01-01') },
+      { host: 'local', name: 'fresh', state: 'missing', checkedAt: new Date('2026-08-01') },
+      { host: 'local', name: 'web', state: 'running', checkedAt: new Date('2026-01-01') },
+    ];
+    const deleted: Row[] = [];
+    const prisma = {
+      containerStatus: {
+        findMany: vi.fn(async ({ where }: { where: { checkedAt: { lt: Date } } }) =>
+          rows.filter((row) => row.state === 'missing' && row.checkedAt < where.checkedAt.lt),
+        ),
+        deleteMany: vi.fn(async ({ where }: { where: Row }) => {
+          deleted.push(where);
+        }),
+      },
+    } as unknown as PrismaService;
+    const resolve = vi.fn(async () => undefined);
+    const config = {
+      sourcePath: '/etc/watchcat/watchcat.yml',
+      docker: {
+        enabled: true,
+        socketPath: '/var/run/docker.sock',
+        include: ['*'],
+        exclude: [],
+      },
+    } as unknown as WatchcatConfigService;
+    const service = new DockerService(
+      config,
+      prisma,
+      { resolve } as unknown as AlertsService,
+      hostsOf(dockerHost('app-1', 'tcp://10.0.0.1:2375')),
+      noAgents,
+    );
+
+    const count = await service.forgetMissingBefore(cutoff);
+
+    expect(count).toBe(2);
+    expect(prisma.containerStatus.findMany).toHaveBeenCalledWith({
+      where: { state: 'missing', checkedAt: { lt: cutoff } },
+      select: { host: true, name: true },
+    });
+    expect(deleted).toEqual([
+      { host: 'local', name: 'old' },
+      { host: 'app-1', name: 'old' },
+    ]);
+    expect(resolve).toHaveBeenCalledWith('container:app-1/old:missing', 'No longer tracked.');
+    expect(resolve).toHaveBeenCalledWith('container:app-1/old:unhealthy', 'No longer tracked.');
   });
 });
 
@@ -133,6 +222,66 @@ describe('clientOptions', () => {
   });
 });
 
+/** Prisma double that keeps container rows in a map, enough to observe reconcile's effects. */
+function pollHarness() {
+  const rows = new Map<string, Row & { state: string; health: string; failStreak: number }>();
+  const prisma = {
+    containerStatus: {
+      findUnique: vi.fn(
+        async ({ where }: { where: { host_name: Row } }) =>
+          rows.get(`${where.host_name.host}/${where.host_name.name}`) ?? null,
+      ),
+      // Faithful to Prisma's own upsert: `update` on an existing row, `create` otherwise. A
+      // double that always took `create` would reset failStreak every poll, and no test could
+      // then reach `failuresBeforeAlert`.
+      upsert: vi.fn(
+        async ({
+          where,
+          create,
+          update,
+        }: {
+          where: { host_name: Row };
+          create: Row & { state: string; health: string; failStreak: number };
+          update: Partial<Row & { state: string; health: string; failStreak: number }>;
+        }) => {
+          const key = `${where.host_name.host}/${where.host_name.name}`;
+          const existing = rows.get(key);
+          rows.set(key, existing ? { ...existing, ...update } : { ...create });
+        },
+      ),
+      findMany: vi.fn(async ({ where }: { where: { host: string } }) =>
+        [...rows.values()].filter((row) => row.host === where.host),
+      ),
+      update: vi.fn(),
+    },
+    containerEvent: { create: vi.fn() },
+  } as unknown as PrismaService;
+
+  const raised: AlertInput[] = [];
+  const resolved: string[] = [];
+  const alerts = {
+    raise: vi.fn(async (input: AlertInput) => {
+      raised.push(input);
+    }),
+    resolve: vi.fn(async (fingerprint: string) => {
+      resolved.push(fingerprint);
+    }),
+  } as unknown as AlertsService;
+
+  const config = {
+    sourcePath: '/etc/watchcat/watchcat.yml',
+    docker: {
+      enabled: true,
+      include: ['*'],
+      exclude: [],
+      failuresBeforeAlert: 2,
+      treatNoHealthcheckAsOk: true,
+    },
+  } as unknown as WatchcatConfigService;
+
+  return { rows, prisma, alerts, config, raised, resolved };
+}
+
 describe('DockerService.poll with several hosts', () => {
   function inspection(name: string) {
     return {
@@ -149,52 +298,16 @@ describe('DockerService.poll with several hosts', () => {
   }
 
   it('alerts on the unreachable host and still reconciles the others', async () => {
-    const rows = new Map<string, Row & { state: string; health: string; failStreak: number }>();
-    const prisma = {
-      containerStatus: {
-        findUnique: vi.fn(
-          async ({ where }: { where: { host_name: Row } }) =>
-            rows.get(`${where.host_name.host}/${where.host_name.name}`) ?? null,
-        ),
-        upsert: vi.fn(async ({ create }: { create: Row & { state: string; health: string } }) => {
-          rows.set(`${create.host}/${create.name}`, { ...create, failStreak: 0 });
-        }),
-        findMany: vi.fn(async ({ where }: { where: { host: string } }) =>
-          [...rows.values()].filter((row) => row.host === where.host),
-        ),
-        update: vi.fn(),
-      },
-      containerEvent: { create: vi.fn() },
-    } as unknown as PrismaService;
+    const { rows, prisma, alerts, config, raised, resolved } = pollHarness();
 
-    const raised: AlertInput[] = [];
-    const resolved: string[] = [];
-    const alerts = {
-      raise: vi.fn(async (input: AlertInput) => {
-        raised.push(input);
-      }),
-      resolve: vi.fn(async (fingerprint: string) => {
-        resolved.push(fingerprint);
-      }),
-    } as unknown as AlertsService;
-
-    const config = {
-      sourcePath: '/etc/watchcat/watchcat.yml',
-      docker: {
-        enabled: true,
-        include: ['*'],
-        exclude: [],
-        failuresBeforeAlert: 2,
-        treatNoHealthcheckAsOk: true,
-        hosts: [
-          { name: 'app-1', url: 'tcp://10.0.0.11:2375' },
-          { name: 'app-2', url: 'tcp://10.0.0.12:2375' },
-        ],
-      },
-    } as unknown as WatchcatConfigService;
-
-    const service = new DockerService(config, prisma, alerts);
-    const hosts = (service as unknown as { hosts: { name: string; docker: unknown }[] }).hosts;
+    const service = new DockerService(
+      config,
+      prisma,
+      alerts,
+      hostsOf(dockerHost('app-1', 'tcp://10.0.0.11:2375'), dockerHost('app-2', 'tcp://10.0.0.12:2375')),
+      noAgents,
+    );
+    const hosts = (service as unknown as { hosts: { docker: unknown }[] }).hosts;
     hosts[0].docker = {
       listContainers: vi.fn(async () => {
         throw new Error('ECONNREFUSED');
@@ -214,5 +327,144 @@ describe('DockerService.poll with several hosts', () => {
     expect(resolved).toContain('container:app-2/web:unhealthy');
     expect([...rows.keys()]).toEqual(['app-2/web']);
     expect(service.status.lastRunAt).not.toBeNull();
+  });
+});
+
+describe('DockerService.poll over a watchcat agent', () => {
+  function snapshot(overrides: Partial<AgentSnapshot> = {}): AgentSnapshot {
+    return {
+      protocolVersion: 1,
+      agent: { version: '0.1.0', startedAt: '2026-09-08T00:00:00Z', accessLog: null },
+      at: '2026-09-08T00:01:00Z',
+      host: {
+        hostname: 'app-a',
+        uptimeSeconds: 1000,
+        loadavg: [0.1, 0.2, 0.3],
+        cpu: { count: 4, total: 1000, idle: 900 },
+        memory: {
+          totalBytes: 1024,
+          availableBytes: 512,
+          freeBytes: 256,
+          swapTotalBytes: 0,
+          swapFreeBytes: 0,
+        },
+        disks: [],
+        diskErrors: [],
+      },
+      containers: [
+        {
+          name: 'web',
+          containerId: 'id-web',
+          image: 'img',
+          state: 'running',
+          health: 'healthy',
+          startedAt: '2026-09-07T00:00:00Z',
+          restartCount: 0,
+        },
+        {
+          name: 'worker',
+          containerId: 'id-worker',
+          image: 'img',
+          state: 'exited',
+          health: 'none',
+          startedAt: null,
+          restartCount: 3,
+        },
+      ],
+      containerError: null,
+      ...overrides,
+    };
+  }
+
+  function serviceWith(
+    result: AgentSnapshot | Error,
+    harness = pollHarness(),
+    exclude: string[] = [],
+  ) {
+    const agents = {
+      snapshot: vi.fn(async () => {
+        if (result instanceof Error) throw result;
+        return result;
+      }),
+    } as unknown as AgentClient;
+    const config = {
+      ...harness.config,
+      docker: { ...harness.config.docker, exclude },
+    } as unknown as WatchcatConfigService;
+
+    return {
+      ...harness,
+      service: new DockerService(
+        config,
+        harness.prisma,
+        harness.alerts,
+        hostsOf(agentHost('app-a', 'http://10.0.0.11:9797')),
+        agents,
+      ),
+    };
+  }
+
+  it('reconciles containers reported by the agent, applying the local include rules', async () => {
+    const { service, rows, raised, resolved } = serviceWith(snapshot(), pollHarness(), ['worker']);
+
+    await service.poll();
+
+    // `worker` is excluded by watchcat.yml, not by the agent — policy stays on this side.
+    expect([...rows.keys()]).toEqual(['app-a/web']);
+    expect(resolved).toContain('container:app-a/web:unhealthy');
+    expect(raised).toEqual([]);
+  });
+
+  it('judges an exited container unhealthy even though the agent said nothing about health', async () => {
+    const { service, raised } = serviceWith(snapshot());
+
+    // Two polls: `failuresBeforeAlert` is 2, so the first only starts the streak.
+    await service.poll();
+    await service.poll();
+
+    expect(raised.map((a) => a.fingerprint)).toContain('container:app-a/worker:unhealthy');
+    expect(raised.find((a) => a.targetKey === 'app-a/worker')?.severity).toBe('critical');
+  });
+
+  it('raises the daemon alert when the agent cannot be reached', async () => {
+    const { service, raised } = serviceWith(new Error('ECONNREFUSED'));
+
+    await service.poll();
+
+    expect(raised.map((a) => a.fingerprint)).toEqual(['container:app-a/_daemon:unreachable']);
+    expect(raised[0]?.title).toMatch(/watchcat agent/);
+  });
+
+  it('raises the daemon alert when the agent reached us but not its own daemon', async () => {
+    const { service, raised } = serviceWith(
+      snapshot({ containers: null, containerError: 'connect EACCES /var/run/docker.sock' }),
+    );
+
+    await service.poll();
+
+    expect(raised.map((a) => a.fingerprint)).toEqual(['container:app-a/_daemon:unreachable']);
+    expect(raised[0]?.message).toMatch(/EACCES/);
+  });
+
+  it('stays quiet, and sweeps nothing, when the agent reports resources only', async () => {
+    const harness = pollHarness();
+    harness.rows.set('app-a/web', {
+      host: 'app-a',
+      name: 'web',
+      state: 'running',
+      health: 'healthy',
+      failStreak: 0,
+    });
+    const { service, raised } = serviceWith(
+      snapshot({ containers: null, containerError: null }),
+      harness,
+    );
+
+    await service.poll();
+
+    // The danger this guards: treating "not reported" as "not there" would page that every
+    // container on the host had disappeared.
+    expect(raised).toEqual([]);
+    expect(harness.rows.get('app-a/web')?.state).toBe('running');
   });
 });

@@ -10,9 +10,9 @@
   "packageManager": "pnpm@10.14.0",
   "scripts": {
     "dev": "pnpm --parallel --filter \"./apps/*\" dev",
-    "build": "pnpm --filter @watchcat/api build && pnpm --filter @watchcat/web build",
-    "lint": "pnpm --filter @watchcat/api lint && pnpm --filter @watchcat/web lint",
-    "test": "pnpm --filter @watchcat/api test",
+    "build": "pnpm --filter @watchcat/host-metrics build && pnpm --filter @watchcat/agent build && pnpm --filter @watchcat/api build && pnpm --filter @watchcat/web build",
+    "lint": "pnpm --filter @watchcat/host-metrics lint && pnpm --filter @watchcat/agent lint && pnpm --filter @watchcat/api lint && pnpm --filter @watchcat/web lint",
+    "test": "pnpm --filter @watchcat/host-metrics test && pnpm --filter @watchcat/agent test && pnpm --filter @watchcat/api test",
     "db:push": "pnpm --filter @watchcat/api db:push"
   },
   "pnpm": {

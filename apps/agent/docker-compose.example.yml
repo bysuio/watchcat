@@ -1,0 +1,64 @@
+# watchcat-agent — copy this onto each host you want watched, and run `docker compose up -d`.
+#
+# This is the whole footprint: one container that reports container health *and* CPU, memory and
+# disk. It replaces the `docker-socket-proxy` from docs/security.md — do not run both.
+#
+# Generate the token once per host (or share one across a fleet, your call):
+#
+#   openssl rand -hex 32
+#
+# and put the same value in watchcat.yml on the watchcat server:
+#
+#   hosts:
+#     - name: app-a
+#       agentUrl: http://10.0.0.11:9797
+#       token: ${WATCHCAT_AGENT_TOKEN_APP_A}
+
+services:
+  watchcat-agent:
+    # Published for linux/amd64 and linux/arm64. To run your own build instead, `docker build
+    # -f apps/agent/Dockerfile -t watchcat-agent .` and put `watchcat-agent` here.
+    image: ghcr.io/your-org/watchcat-agent:latest
+    container_name: watchcat-agent
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+    environment:
+      # Required. Without it the agent refuses to start (set WATCHCAT_AGENT_ALLOW_NO_AUTH=1 to
+      # override, only where everyone who can reach the port is already trusted).
+      # Quoted: the `:` inside the :?message form is otherwise read as a YAML mapping.
+      WATCHCAT_AGENT_TOKEN: '${WATCHCAT_AGENT_TOKEN:?run openssl rand -hex 32}'
+      # Set to `false` to report host resources only, leaving containers unwatched.
+      # WATCHCAT_AGENT_DOCKER: 'false'
+      #
+      # Request counting: the access log this host's web server writes, as the *agent* sees it
+      # (so under /host when the bind mount below is in place). The agent only ships the bytes;
+      # `traffic.format` on the watchcat server decides how to read them, which is why nginx,
+      # Apache or anything else that appends to a file all work here.
+      # WATCHCAT_AGENT_ACCESS_LOG: /host/var/log/nginx/access.log
+      #
+      # Not sure what to put here? Start the agent without it and run
+      #   docker exec watchcat-agent watchcat-setup
+      # It prints the web-server config to paste and the exact value for this line.
+    ports:
+      # An address only watchcat can reach — a private subnet, a VPN interface, or 127.0.0.1
+      # behind a reverse proxy you already run. Never 0.0.0.0: Docker's published ports bypass
+      # the INPUT chain, so `ufw deny` does not close one. See docs/security.md.
+      - '10.0.0.11:9797:9797'
+    volumes:
+      # Container health: read-only access to the Docker API.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Host resources. Without `rslave` only the root filesystem comes through, so a separate
+      # /data or /var/lib/docker disk is not measured. If Docker refuses it with "path / is
+      # mounted on / but it is not a shared or slave mount" — Docker Desktop, and any host whose
+      # root is a private mount — drop the `bind:` block and use a plain `- /:/host:ro`, which
+      # still measures the root filesystem.
+      - type: bind
+        source: /
+        target: /host
+        read_only: true
+        bind:
+          propagation: rslave

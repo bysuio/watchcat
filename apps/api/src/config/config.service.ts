@@ -91,6 +91,9 @@ export class WatchcatConfigService {
   get docker() {
     return this.config.docker;
   }
+  get system() {
+    return this.config.system;
+  }
   get traffic() {
     return this.config.traffic;
   }

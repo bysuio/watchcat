@@ -4,6 +4,7 @@ import { Cat, CircleAlert } from 'lucide-react';
 import { AlertFeed } from '@/components/alert-feed';
 import { CertTable } from '@/components/cert-table';
 import { ContainerGrid } from '@/components/container-grid';
+import { ResourcePanel } from '@/components/resource-panel';
 import { StatTiles } from '@/components/stat-tiles';
 import { TrafficPanel } from '@/components/traffic-panel';
 import { type Overview, usePoll } from '@/lib/api';
@@ -42,6 +43,7 @@ export default function DashboardPage() {
         <StatTiles overview={overview} />
         <CertTable />
         <ContainerGrid />
+        <ResourcePanel />
         <TrafficPanel overview={overview} />
         <AlertFeed />
       </main>

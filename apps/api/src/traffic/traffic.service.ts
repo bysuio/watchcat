@@ -4,6 +4,9 @@ import type { TrafficTargetConfig } from '../config/config.schema.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { globToRegExp } from '../docker/glob.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AgentClient } from '../hosts/agent.client.js';
+import { HostsService } from '../hosts/hosts.service.js';
+import { AgentLogSource } from './agent-log-source.js';
 import { LogTailer } from './log-tailer.js';
 import { createParser, type AccessLogEntry, type LogParser } from './log-parser.js';
 import { percentile } from './percentile.js';
@@ -98,10 +101,14 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     tailing: false,
   };
 
+  private agentLogs: AgentLogSource | null = null;
+
   constructor(
     private readonly config: WatchcatConfigService,
     private readonly prisma: PrismaService,
     private readonly alerts: AlertsService,
+    private readonly hosts: HostsService,
+    private readonly agents: AgentClient,
   ) {}
 
   onModuleInit(): void {
@@ -140,21 +147,39 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
 
     this.warnAboutUnusableRules();
 
-    this.tailer = new LogTailer(traffic.accessLogPath);
-    this.tailer.on('line', (line: string) => this.onLine(line));
-    this.tailer.on('rotate', () => this.logger.log('Access log rotated; following the new file.'));
-    this.tailer.on('missing', (path: string) =>
-      this.logger.warn(`Access log ${path} does not exist yet — waiting for it to appear.`),
-    );
-    this.tailer.on('error', (error: Error) =>
-      this.logger.error(`Access log tail error: ${error.message}`),
-    );
-    this.tailer.start();
-    this.stats.tailing = true;
+    // Two sources, one pipeline. Both hand complete lines to `onLine`, and everything after
+    // that — parsing, target matching, buckets, alerts — is shared.
+    if (traffic.accessLogPath !== '') {
+      this.tailer = new LogTailer(traffic.accessLogPath);
+      this.tailer.on('line', (line: string) => this.onLine(line));
+      this.tailer.on('rotate', () =>
+        this.logger.log('Access log rotated; following the new file.'),
+      );
+      this.tailer.on('missing', (path: string) =>
+        this.logger.warn(`Access log ${path} does not exist yet — waiting for it to appear.`),
+      );
+      this.tailer.on('error', (error: Error) =>
+        this.logger.error(`Access log tail error: ${error.message}`),
+      );
+      this.tailer.start();
+      this.stats.tailing = true;
+      this.logger.log(
+        `Tailing ${traffic.accessLogPath} (${traffic.format}) for ${this.matchers.length} target(s).`,
+      );
+    }
 
-    this.logger.log(
-      `Tailing ${traffic.accessLogPath} (${traffic.format}) for ${this.matchers.length} target(s).`,
-    );
+    this.agentLogs = new AgentLogSource({
+      agents: this.agents,
+      onLine: (line: string) => this.onLine(line),
+    });
+    this.agentLogs.start(this.hosts.hosts);
+
+    if (this.tailer === null && this.hosts.hosts.every((h) => h.transport.kind !== 'agent')) {
+      this.logger.warn(
+        'Traffic monitoring is on but has no source: `traffic.accessLogPath` is empty and no ' +
+          'host runs an agent. Set one, or nothing will ever be counted.',
+      );
+    }
 
     this.flushTimer = setInterval(() => void this.flush(), FLUSH_MS);
     this.flushTimer.unref();
@@ -162,6 +187,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     this.tailer?.stop();
+    this.agentLogs?.stop();
     if (this.flushTimer) clearInterval(this.flushTimer);
     await this.flush();
     // The first await may have joined a run that started before the final lines were read.
@@ -175,6 +201,8 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
       format: this.config.traffic.format,
       accessLogPath: this.config.traffic.accessLogPath,
       ...this.stats,
+      /** Hosts whose agent is currently serving this log stream. */
+      agentSources: this.agentLogs?.following ?? [],
       targets: this.matchers.map((m) => m.name),
     };
   }

@@ -1,5 +1,6 @@
 packages:
   - 'apps/*'
+  - 'packages/*'
 
 # pnpm 10 blocks package lifecycle scripts by default. These need theirs: better-sqlite3
 # fetches its prebuilt native binding, the rest install platform-specific binaries.

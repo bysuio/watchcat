@@ -22,6 +22,7 @@
     "@nestjs/schedule": "^12.0.1",
     "@prisma/adapter-better-sqlite3": "^7.10.0",
     "@prisma/client": "^7.10.0",
+    "@watchcat/host-metrics": "workspace:*",
     "better-sqlite3": "^12.11.1",
     "cron": "^4.4.0",
     "dockerode": "^5.0.1",

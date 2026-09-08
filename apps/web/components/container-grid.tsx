@@ -1,10 +1,10 @@
 'use client';
 
-import { RefreshCw, Search, Server, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { ChevronDown, RefreshCw, Search, Server, Trash2 } from 'lucide-react';
+import { useId, useState } from 'react';
 import { type ContainerStatus, del, post, usePoll } from '@/lib/api';
 import { groupByHost, type HostGroup, matchesQuery } from '@/lib/containers';
-import { formatSince, formatUptime } from '@/lib/utils';
+import { cn, formatSince, formatUptime } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
@@ -28,6 +28,23 @@ export function ContainerGrid() {
   const [failure, setFailure] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [hostFilter, setHostFilter] = useState<string | null>(null);
+  // Collapsed rather than expanded, so a host that appears later starts open like the rest.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+
+  // A search that leaves its matches folded away is worse than losing the fold state, so the
+  // first keystroke unfolds everything. Folding a host back up during the search still sticks.
+  function updateQuery(next: string) {
+    if (query.trim() === '' && next.trim() !== '') setCollapsed(new Set());
+    setQuery(next);
+  }
+
+  function toggleHost(host: string) {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (!next.delete(host)) next.add(host);
+      return next;
+    });
+  }
 
   async function pollNow() {
     setBusy(true);
@@ -92,7 +109,7 @@ export function ContainerGrid() {
               <input
                 type="search"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => updateQuery(event.target.value)}
                 placeholder={
                   showHost ? 'Search by name, image, or host' : 'Search by name or image'
                 }
@@ -131,7 +148,13 @@ export function ContainerGrid() {
           ) : showHost ? (
             <div className="divide-y divide-hairline">
               {groups.map((group) => (
-                <HostSection key={group.host} group={group} onForget={forget} />
+                <HostSection
+                  key={group.host}
+                  group={group}
+                  open={!collapsed.has(group.host)}
+                  onToggle={() => toggleHost(group.host)}
+                  onForget={forget}
+                />
               ))}
             </div>
           ) : (
@@ -145,26 +168,54 @@ export function ContainerGrid() {
 
 function HostSection({
   group,
+  open,
+  onToggle,
   onForget,
 }: {
   group: HostGroup;
+  open: boolean;
+  onToggle: () => void;
   onForget: (host: string, name: string) => Promise<void>;
 }) {
+  const bodyId = useId();
+
   return (
     <section aria-label={`Containers on ${group.host}`}>
-      <h3 className="flex items-center gap-2 border-b border-hairline bg-plane/60 px-4 py-1.5 text-xs font-medium text-ink-2">
-        <Server aria-hidden className="size-3.5 text-ink-muted" />
-        {group.host}
-        <span className="tabular text-ink-muted">
-          {group.items.length} {group.items.length === 1 ? 'container' : 'containers'}
-        </span>
-        {group.failing > 0 ? (
-          <Badge tone="critical" icon={false}>
-            {group.failing} failing
-          </Badge>
-        ) : null}
+      <h3
+        className={cn(
+          'bg-plane/60 text-xs font-medium text-ink-2',
+          open && 'border-b border-hairline',
+        )}
+      >
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="flex w-full items-center gap-2 px-4 py-1.5 text-left transition-colors hover:bg-ink/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-series-1"
+        >
+          <ChevronDown
+            aria-hidden
+            className={cn(
+              'size-3.5 shrink-0 text-ink-muted transition-transform',
+              !open && '-rotate-90',
+            )}
+          />
+          <Server aria-hidden className="size-3.5 text-ink-muted" />
+          {group.host}
+          <span className="tabular text-ink-muted">
+            {group.items.length} {group.items.length === 1 ? 'container' : 'containers'}
+          </span>
+          {group.failing > 0 ? (
+            <Badge tone="critical" icon={false}>
+              {group.failing} failing
+            </Badge>
+          ) : null}
+        </button>
       </h3>
-      <ContainerList items={group.items} onForget={onForget} />
+      <div id={bodyId}>
+        {open ? <ContainerList items={group.items} onForget={onForget} /> : null}
+      </div>
     </section>
   );
 }

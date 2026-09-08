@@ -23,7 +23,7 @@ import {
 } from '@/lib/api';
 import { formatBytes, formatNumber } from '@/lib/utils';
 import { Button } from './ui/button';
-import { Card, CardBody, CardHeader, Empty } from './ui/card';
+import { CardBody, CollapsibleCard, Empty } from './ui/card';
 
 const WINDOWS = [
   { label: '1h', minutes: 60 },
@@ -150,55 +150,52 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
 
   if (!overview?.traffic.enabled) {
     return (
-      <Card>
-        <CardHeader title="Request traffic" />
+      <CollapsibleCard title="Request traffic">
         <Empty>
           Traffic monitoring is off. Set <code>traffic.enabled: true</code> in watchcat.yml and
           point <code>traffic.accessLogPath</code> at your nginx access log — see docs/nginx.md.
         </Empty>
-      </Card>
+      </CollapsibleCard>
     );
   }
 
   return (
-    <Card>
-      <CardHeader
-        title="Request traffic"
-        subtitle={
-          overview.traffic.tailing
-            ? `Tailing ${overview.traffic.accessLogPath} · ${formatNumber(
-                overview.traffic.linesParsed,
-              )} of ${formatNumber(overview.traffic.linesRead)} lines parsed`
-            : 'Not tailing the access log yet'
-        }
-        action={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <select
-              aria-label="Traffic target"
-              value={target}
-              onChange={(event) => setTarget(event.target.value)}
-              className="h-7 rounded-md border border-hairline bg-transparent px-2 text-xs text-ink-2"
-            >
-              <option value={ALL}>All targets</option>
-              {targets.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-            {WINDOWS.map((window) => (
-              <Button
-                key={window.label}
-                active={minutes === window.minutes}
-                onClick={() => setMinutes(window.minutes)}
-              >
-                {window.label}
-              </Button>
+    <CollapsibleCard
+      title="Request traffic"
+      subtitle={
+        overview.traffic.tailing
+          ? `Tailing ${overview.traffic.accessLogPath} · ${formatNumber(
+              overview.traffic.linesParsed,
+            )} of ${formatNumber(overview.traffic.linesRead)} lines parsed`
+          : 'Not tailing the access log yet'
+      }
+      action={
+        <div className="flex flex-wrap items-center gap-1.5">
+          <select
+            aria-label="Traffic target"
+            value={target}
+            onChange={(event) => setTarget(event.target.value)}
+            className="h-7 rounded-md border border-hairline bg-transparent px-2 text-xs text-ink-2"
+          >
+            <option value={ALL}>All targets</option>
+            {targets.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
             ))}
-          </div>
-        }
-      />
-
+          </select>
+          {WINDOWS.map((window) => (
+            <Button
+              key={window.label}
+              active={minutes === window.minutes}
+              onClick={() => setMinutes(window.minutes)}
+            >
+              {window.label}
+            </Button>
+          ))}
+        </div>
+      }
+    >
       {points.length === 0 ? (
         <Empty>
           No requests recorded yet in this window. If nginx is serving traffic, check that the log
@@ -361,7 +358,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
           <TrafficTable summary={summary} />
         </CardBody>
       )}
-    </Card>
+    </CollapsibleCard>
   );
 }
 

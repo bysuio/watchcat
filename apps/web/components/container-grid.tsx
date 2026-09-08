@@ -8,7 +8,7 @@ import { formatSince, formatUptime } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
-import { Card, CardHeader, Empty } from './ui/card';
+import { CollapsibleCard, Empty } from './ui/card';
 
 function stateTone(container: ContainerStatus): { tone: Tone; label: string } {
   if (container.state === 'missing') return { tone: 'critical', label: 'Missing' };
@@ -66,20 +66,19 @@ export function ContainerGrid() {
   const groups = groupByHost(visible);
 
   return (
-    <Card>
-      <CardHeader
-        title="Containers"
-        subtitle={`Last polled ${formatSince(data?.lastRunAt)}`}
-        action={
-          <div className="flex items-center gap-2">
-            <ActionError message={failure} />
-            <Button onClick={pollNow} disabled={busy}>
-              <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
-              {busy ? 'Polling' : 'Poll now'}
-            </Button>
-          </div>
-        }
-      />
+    <CollapsibleCard
+      title="Containers"
+      subtitle={`Last polled ${formatSince(data?.lastRunAt)}`}
+      action={
+        <div className="flex items-center gap-2">
+          <ActionError message={failure} />
+          <Button onClick={pollNow} disabled={busy}>
+            <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+            {busy ? 'Polling' : 'Poll now'}
+          </Button>
+        </div>
+      }
+    >
       {items.length === 0 ? (
         <Empty>No containers matched. Check `docker.include` and that the socket is mounted.</Empty>
       ) : (
@@ -140,7 +139,7 @@ export function ContainerGrid() {
           )}
         </>
       )}
-    </Card>
+    </CollapsibleCard>
   );
 }
 

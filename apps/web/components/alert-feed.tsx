@@ -7,7 +7,7 @@ import { formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
-import { Card, CardHeader, Empty } from './ui/card';
+import { CollapsibleCard, Empty } from './ui/card';
 
 const SEVERITY_TONE: Record<Alert['severity'], Tone> = {
   critical: 'critical',
@@ -68,38 +68,37 @@ export function AlertFeed() {
   const resolvedCount = data?.resolvedCount ?? 0;
 
   return (
-    <Card>
-      <CardHeader
-        title="Alerts"
-        subtitle={
-          channels.length > 0 ? (
-            `Notifying ${channels.join(' and ')}`
-          ) : (
-            <span className="text-warning">
-              No channel configured — alerts are recorded but not sent
-            </span>
-          )
-        }
-        action={
-          <div className="flex items-center gap-2">
-            {sent ? <span className="text-xs text-good">{sent}</span> : null}
-            <ActionError message={failure} />
-            <Button
-              variant="ghost"
-              onClick={() => void dismiss('/api/alerts/resolved')}
-              disabled={resolvedCount === 0}
-              title="Remove every resolved alert from the history"
-            >
-              <Trash2 aria-hidden className="size-3.5" />
-              Clear resolved
-            </Button>
-            <Button onClick={sendTest} disabled={sending || channels.length === 0}>
-              <Send aria-hidden className="size-3.5" />
-              Test alert
-            </Button>
-          </div>
-        }
-      />
+    <CollapsibleCard
+      title="Alerts"
+      subtitle={
+        channels.length > 0 ? (
+          `Notifying ${channels.join(' and ')}`
+        ) : (
+          <span className="text-warning">
+            No channel configured — alerts are recorded but not sent
+          </span>
+        )
+      }
+      action={
+        <div className="flex items-center gap-2">
+          {sent ? <span className="text-xs text-good">{sent}</span> : null}
+          <ActionError message={failure} />
+          <Button
+            variant="ghost"
+            onClick={() => void dismiss('/api/alerts/resolved')}
+            disabled={resolvedCount === 0}
+            title="Remove every resolved alert from the history"
+          >
+            <Trash2 aria-hidden className="size-3.5" />
+            Clear resolved
+          </Button>
+          <Button onClick={sendTest} disabled={sending || channels.length === 0}>
+            <Send aria-hidden className="size-3.5" />
+            Test alert
+          </Button>
+        </div>
+      }
+    >
       {items.length === 0 ? (
         <Empty>
           <BellRing aria-hidden className="mx-auto mb-2 size-5 opacity-40" />
@@ -137,6 +136,6 @@ export function AlertFeed() {
           ))}
         </ul>
       )}
-    </Card>
+    </CollapsibleCard>
   );
 }

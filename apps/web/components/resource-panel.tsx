@@ -8,7 +8,7 @@ import { formatBytes, formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
-import { Card, CardHeader, Empty } from './ui/card';
+import { CollapsibleCard, Empty } from './ui/card';
 
 interface Band {
   warnPercent: number;
@@ -299,20 +299,19 @@ export function ResourcePanel() {
   const hosts = data?.items ?? [];
 
   return (
-    <Card>
-      <CardHeader
-        title="Host resources"
-        subtitle={`Last read ${formatSince(data?.lastRunAt)}`}
-        action={
-          <div className="flex items-center gap-2">
-            <ActionError message={failure} />
-            <Button onClick={pollNow} disabled={busy}>
-              <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
-              {busy ? 'Reading' : 'Read now'}
-            </Button>
-          </div>
-        }
-      />
+    <CollapsibleCard
+      title="Host resources"
+      subtitle={`Last read ${formatSince(data?.lastRunAt)}`}
+      action={
+        <div className="flex items-center gap-2">
+          <ActionError message={failure} />
+          <Button onClick={pollNow} disabled={busy}>
+            <RefreshCw aria-hidden className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+            {busy ? 'Reading' : 'Read now'}
+          </Button>
+        </div>
+      }
+    >
       {data && hosts.length > 0 ? (
         <div>
           {hosts.map((host) => (
@@ -330,6 +329,6 @@ export function ResourcePanel() {
           each machine — see <code>docs/security.md</code>.
         </Empty>
       )}
-    </Card>
+    </CollapsibleCard>
   );
 }

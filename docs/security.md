@@ -115,13 +115,20 @@ says so; it never fails quietly.
 is not a shared or slave mount"*; use `- /:/host:ro` there and the root filesystem is still
 measured.
 
-The image is built for `linux/amd64` and `linux/arm64`. To build it yourself instead:
+The image is built for `linux/amd64` and `linux/arm64`. To build and ship it yourself instead —
+for a host that cannot build, which is most of them, since `pnpm install` OOMs on a 1 GB box:
 
 ```bash
-docker build -f apps/agent/Dockerfile -t watchcat-agent .
-# to a host that cannot build (a 1 GB box will OOM on it) — 58 MB on the wire
-docker save watchcat-agent | gzip -1 | ssh app-a 'gunzip | docker load'
+./agent-build.sh app-a              # an ~/.ssh/config alias, or user@host
+./agent-build.sh app-a app-b        # several at once
 ```
+
+It reads each host's architecture, cross-builds, ships the image with a resumable transfer and
+restarts the agent. `WATCHCAT_AGENT_DIR` (default `watchcat-agent`) says where that host's
+compose file lives.
+
+watchcat itself — the api and the dashboard — is deployed separately with `./web-build.sh`,
+because it goes on one server while the agent goes on every watched host.
 
 ### Reaching it safely
 

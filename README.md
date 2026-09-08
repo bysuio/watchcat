@@ -316,6 +316,19 @@ extensions.
 | `pnpm lint`  | eslint + prettier on the API, biome on the web app |
 | `pnpm build` | Production build of both                           |
 
+### Deploying
+
+Two scripts, because the two halves go to different machines:
+
+```bash
+./web-build.sh oracle          # api + dashboard -> the watchcat server
+./agent-build.sh app-a app-b   # the agent -> every watched host
+```
+
+Both cross-build for the target's architecture and stream the image over SSH, so the servers
+never build and no registry is needed. Once the agent image is published, watched hosts can
+`docker compose pull` instead.
+
 ## Contributing
 
 Issues and pull requests are welcome. A few things that make review quick:

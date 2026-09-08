@@ -5,7 +5,7 @@
 # more than one machine. Published here, a host needs `docker compose up -d` and nothing else.
 #
 # The api and web images are deliberately not published: they run on the one watchcat server,
-# where `build.sh` already handles them, and they carry the config and database.
+# where `web-build.sh` already handles them, and they carry the config and database.
 name: Release agent image
 
 on:

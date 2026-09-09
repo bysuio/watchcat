@@ -69,25 +69,36 @@ fi
 if [ "$SHIP" -eq 1 ]; then
   # Saved to a file and sent with rsync rather than piped straight into ssh: a pipe that drops
   # halfway through a 400 MB stream starts over, rsync --partial resumes.
-  TARBALL="${TMPDIR:-/tmp}/watchcat-images.tar.gz"
+  #
+  # Not gzipped, on purpose. `docker save` already emits compressed layer blobs, so `gzip -1`
+  # bought 0.35% (203,187,200 -> 202,485,301 bytes) and cost the delta: rsync against the
+  # previous upload matched 246x on the raw tar and 1.23x on the gzipped one.
+  TARBALL="${TMPDIR:-/tmp}/watchcat-images.tar"
   echo "==> save images -> $TARBALL"
   # shellcheck disable=SC2086  # IMAGES is a word list on purpose.
-  docker save $IMAGES | gzip -1 > "$TARBALL"
+  docker save $IMAGES > "$TARBALL"
   echo "==> ship images -> $HOST"
   ssh "$HOST" "mkdir -p $DIR"
   # --inplace so a hard-dropped connection leaves what arrived in the destination file, then the
   # next attempt continues from there. The keepalives stop macOS ssh from dying with "Result too
   # large" on a slow link.
   attempt=0
-  until rsync -a --inplace --partial --progress --timeout=60 \
+  # --no-whole-file is the default for a remote transfer, but stated here because it is the
+  # whole point: without it the kept .images.tar on the server buys nothing.
+  until rsync -a --inplace --partial --progress --timeout=60 --no-whole-file \
       -e 'ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o IPQoS=throughput' \
-      "$TARBALL" "$HOST:$DIR/.images.tar.gz"; do
+      "$TARBALL" "$HOST:$DIR/.images.tar"; do
     attempt=$((attempt + 1))
-    if [ "$attempt" -ge 10 ]; then echo "upload keeps failing; giving up" >&2; exit 1; fi
+    # The link drops every 5-6 MB (macOS ssh, "Result too large"), so a first upload with no
+    # delta base needs tens of resumes. 10 was below what one full transfer costs.
+    if [ "$attempt" -ge 40 ]; then echo "upload keeps failing; giving up" >&2; exit 1; fi
     echo "--- upload interrupted, resuming (attempt $attempt)"
     sleep 5
   done
-  ssh "$HOST" "cd $DIR && \$($REMOTE_DOCKER) load -i .images.tar.gz && rm -f .images.tar.gz"
+  # Deliberately not deleted after loading. rsync sends only the blocks that differ from the
+  # file already there, so the next deploy ships the changed layers instead of the whole image
+  # — ~0.4 MB against ~200 MB. The cost is that much disk sitting on the server.
+  ssh "$HOST" "cd $DIR && \$($REMOTE_DOCKER) load -i .images.tar"
   rm -f "$TARBALL"
 fi
 
@@ -96,7 +107,7 @@ echo "==> rsync -> $HOST:~/$DIR"
 rsync -az --delete $DRY_RUN \
   --filter='protect .env' \
   --filter='protect data/' \
-  --filter='protect .images.tar.gz' \
+  --filter='protect .images.tar' \
   --exclude='.git' \
   --exclude='.claude' \
   --exclude='node_modules' \

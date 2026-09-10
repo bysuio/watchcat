@@ -1,9 +1,9 @@
 'use client';
 
-import { BellRing, Send, Trash2, X } from 'lucide-react';
+import { BellOff, BellRing, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Alert, del, post, usePoll } from '@/lib/api';
-import { formatSince } from '@/lib/utils';
+import { formatSince, formatUntil } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
@@ -14,6 +14,18 @@ const SEVERITY_TONE: Record<Alert['severity'], Tone> = {
   warning: 'warning',
   info: 'good',
 };
+
+/** Offered mute lengths. Every one of them ends, so nothing can be silenced and forgotten. */
+const MUTE_CHOICES: { label: string; minutes: number }[] = [
+  { label: '1h', minutes: 60 },
+  { label: '8h', minutes: 8 * 60 },
+  { label: '24h', minutes: 24 * 60 },
+  { label: '7d', minutes: 7 * 24 * 60 },
+];
+
+function isMuted(alert: Alert): boolean {
+  return alert.mutedUntil !== null && new Date(alert.mutedUntil).getTime() > Date.now();
+}
 
 export function AlertFeed() {
   const { data, refresh } = usePoll<{
@@ -26,6 +38,8 @@ export function AlertFeed() {
   const [sent, setSent] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const sentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The alert whose mute-duration choices are open. Only ever one at a time.
+  const [choosingMute, setChoosingMute] = useState<number | null>(null);
 
   useEffect(
     () => () => {
@@ -57,6 +71,17 @@ export function AlertFeed() {
     setFailure(null);
     try {
       await del(path);
+      refresh();
+    } catch (cause) {
+      setFailure(messageOf(cause));
+    }
+  }
+
+  async function mute(id: number, minutes: number) {
+    setFailure(null);
+    setChoosingMute(null);
+    try {
+      await post(`/api/alerts/${id}/mute`, { minutes });
       refresh();
     } catch (cause) {
       setFailure(messageOf(cause));
@@ -120,6 +145,34 @@ export function AlertFeed() {
                   {alert.kind} · {alert.targetKey} · {formatSince(alert.createdAt)}
                   {alert.notifiedAt ? '' : ' · not delivered'}
                 </p>
+                {isMuted(alert) ? (
+                  <p className="mt-1.5 flex items-center gap-1.5 text-xs text-ink-muted">
+                    <BellOff aria-hidden className="size-3.5 shrink-0" />
+                    Muted for {formatUntil(alert.mutedUntil)} — still being checked
+                    <Button
+                      variant="ghost"
+                      onClick={() => void dismiss(`/api/alerts/${alert.id}/mute`)}
+                    >
+                      Unmute
+                    </Button>
+                  </p>
+                ) : null}
+                {choosingMute === alert.id ? (
+                  <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                    Stop notifying for
+                    {MUTE_CHOICES.map((choice) => (
+                      <Button
+                        key={choice.minutes}
+                        onClick={() => void mute(alert.id, choice.minutes)}
+                      >
+                        {choice.label}
+                      </Button>
+                    ))}
+                    <Button variant="ghost" onClick={() => setChoosingMute(null)}>
+                      Cancel
+                    </Button>
+                  </p>
+                ) : null}
               </div>
               {alert.resolvedAt ? (
                 <button
@@ -131,7 +184,17 @@ export function AlertFeed() {
                 >
                   <X aria-hidden className="size-3.5" />
                 </button>
-              ) : null}
+              ) : isMuted(alert) ? null : (
+                <button
+                  type="button"
+                  aria-label="Mute alert"
+                  title="Stop notifying about this — the check keeps running"
+                  className="self-start rounded p-1 text-ink-muted hover:bg-hairline hover:text-ink"
+                  onClick={() => setChoosingMute(choosingMute === alert.id ? null : alert.id)}
+                >
+                  <BellOff aria-hidden className="size-3.5" />
+                </button>
+              )}
             </li>
           ))}
         </ul>

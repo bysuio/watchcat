@@ -16,6 +16,7 @@ interface Row {
   createdAt: Date;
   notifiedAt: Date | null;
   resolvedAt: Date | null;
+  mutedUntil: Date | null;
 }
 
 /** Just enough of `prisma.alert` for the service: an array with the four query shapes it uses. */
@@ -59,6 +60,7 @@ function fakePrisma() {
           createdAt: new Date(),
           notifiedAt: null,
           resolvedAt: null,
+          mutedUntil: null,
         };
         rows.push(row);
         return row;
@@ -96,13 +98,17 @@ function fakePrisma() {
 }
 
 function makeService(
-  options: { cooldownMinutes?: number; notifyRecovery?: boolean; fail?: boolean } = {},
+  options: {
+    cooldownMinutes?: { critical: number; warning: number };
+    notifyRecovery?: boolean;
+    fail?: boolean;
+  } = {},
 ) {
   const { prisma, rows } = fakePrisma();
   const config = {
     alerts: {
       slack: { webhookUrl: 'https://hooks.slack.test/x' },
-      cooldownMinutes: options.cooldownMinutes ?? 30,
+      cooldownMinutes: options.cooldownMinutes ?? { critical: 30, warning: 1440 },
       notifyRecovery: options.notifyRecovery ?? true,
     },
   } as unknown as WatchcatConfigService;
@@ -160,7 +166,7 @@ describe('AlertsService.raise', () => {
   });
 
   it('repeats a still-firing condition once the cooldown has passed', async () => {
-    const { service, sent } = makeService({ cooldownMinutes: 30 });
+    const { service, sent } = makeService({ cooldownMinutes: { critical: 30, warning: 30 } });
 
     await service.raise(input);
     vi.advanceTimersByTime(29 * 60_000);
@@ -172,8 +178,32 @@ describe('AlertsService.raise', () => {
     expect(sent).toHaveLength(2);
   });
 
-  it('never repeats when cooldownMinutes is 0', async () => {
-    const { service, sent } = makeService({ cooldownMinutes: 0 });
+  it('repeats a critical on its own, shorter cooldown', async () => {
+    const { service, sent } = makeService();
+    const critical: AlertInput = { ...input, severity: 'critical' };
+
+    await service.raise(critical);
+    vi.advanceTimersByTime(31 * 60_000);
+    await service.raise(critical);
+
+    expect(sent).toHaveLength(2);
+  });
+
+  it('holds a warning back for a whole day, when a critical would have repeated', async () => {
+    const { service, sent } = makeService();
+
+    await service.raise(input);
+    vi.advanceTimersByTime(23 * 60 * 60_000);
+    await service.raise(input);
+    expect(sent).toHaveLength(1);
+
+    vi.advanceTimersByTime(2 * 60 * 60_000);
+    await service.raise(input);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('never repeats when the cooldown for that severity is 0', async () => {
+    const { service, sent } = makeService({ cooldownMinutes: { critical: 0, warning: 0 } });
 
     await service.raise(input);
     vi.advanceTimersByTime(24 * 60 * 60_000);
@@ -197,6 +227,90 @@ describe('AlertsService.raise', () => {
     await service.raise(input);
     expect(sent).toHaveLength(1);
     expect(rows[0].notifiedAt).not.toBeNull();
+  });
+});
+
+describe('AlertsService.mute', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 8, 6, 9, 0, 0));
+  });
+
+  const critical: AlertInput = { ...input, severity: 'critical' };
+
+  it('stops the repeats, and lets them resume once the mute runs out', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(critical);
+    expect(sent).toHaveLength(1);
+
+    await service.mute(rows[0].id, 60);
+    vi.advanceTimersByTime(31 * 60_000);
+    await service.raise(critical);
+    expect(sent).toHaveLength(1);
+
+    vi.advanceTimersByTime(30 * 60_000);
+    await service.raise(critical);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('stays silent through an escalation, so the badge does not lie', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.mute(rows[0].id, 60);
+    await service.raise({ ...input, state: 'd7', severity: 'critical' });
+
+    expect(sent).toHaveLength(1);
+    // The row is still kept current, so the dashboard shows the escalation.
+    expect(rows[0].severity).toBe('critical');
+  });
+
+  it('keeps the recovery notice quiet too', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.mute(rows[0].id, 60);
+    await service.resolve(input.fingerprint, 'renewed');
+
+    expect(rows[0].resolvedAt).not.toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it('does not carry over to the next time the same condition fires', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(input);
+    await service.mute(rows[0].id, 7 * 24 * 60);
+    await service.resolve(input.fingerprint);
+
+    await service.raise(input);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('unmute leaves the announcement to the next poll rather than duplicating it', async () => {
+    const { service, rows, sent } = makeService();
+
+    await service.raise(critical);
+    await service.mute(rows[0].id, 60);
+    await service.unmute(rows[0].id);
+    expect(sent).toHaveLength(1);
+
+    vi.advanceTimersByTime(31 * 60_000);
+    await service.raise(critical);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('refuses a duration outside the allowed range, and an already-resolved alert', async () => {
+    const { service, rows } = makeService();
+
+    await service.raise(input);
+    await expect(service.mute(rows[0].id, 0)).rejects.toThrow(/between 1 and/);
+    await expect(service.mute(rows[0].id, 90 * 24 * 60)).rejects.toThrow(/between 1 and/);
+    await expect(service.mute(999, 60)).rejects.toThrow(/No alert with id/);
+
+    await service.resolve(input.fingerprint);
+    await expect(service.mute(rows[0].id, 60)).rejects.toThrow(/already resolved/);
   });
 });
 

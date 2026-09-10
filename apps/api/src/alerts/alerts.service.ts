@@ -1,10 +1,24 @@
-import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import type { Alert, Prisma } from '../generated/prisma/client.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AlertInput, AlertSeverity, Notification, Notifier } from './alert.types.js';
 import { DiscordNotifier } from './notifiers/discord.notifier.js';
 import { SlackNotifier } from './notifiers/slack.notifier.js';
+
+/** Longest a mute may run: a month. Beyond that, the condition belongs in the config, not here. */
+export const MAX_MUTE_MINUTES = 30 * 24 * 60;
+
+/** True while notifications for this incident are suppressed. */
+export function isMuted(alert: { mutedUntil: Date | null }, now = Date.now()): boolean {
+  return alert.mutedUntil !== null && alert.mutedUntil.getTime() > now;
+}
 
 @Injectable()
 export class AlertsService {
@@ -37,8 +51,9 @@ export class AlertsService {
    * Records that a condition is firing, and notifies if this is news.
    *
    * It is news when (a) the condition was not already firing, (b) its `state` changed — the
-   * situation escalated — or (c) `cooldownMinutes` has passed since the last notification.
-   * Everything else updates the stored row silently so the dashboard stays current.
+   * situation escalated — or (c) the cooldown for its severity has passed since the last
+   * notification. Everything else updates the stored row silently so the dashboard stays
+   * current, and so does everything at all while the incident is muted.
    */
   async raise(input: AlertInput): Promise<void> {
     const existing = await this.prisma.alert.findFirst({
@@ -63,7 +78,7 @@ export class AlertsService {
     }
 
     const stateChanged = (existing.state ?? null) !== (input.state ?? null);
-    const cooldownMs = this.config.alerts.cooldownMinutes * 60_000;
+    const cooldownMs = this.cooldownMsFor(input.severity);
     const dueForRepeat =
       cooldownMs > 0 &&
       existing.notifiedAt !== null &&
@@ -79,10 +94,59 @@ export class AlertsService {
       },
     });
 
+    // A muted incident stays current in the dashboard but says nothing — including when it
+    // escalates. Half-muting would make the badge a lie, and the mute expires on its own.
+    if (isMuted(updated)) return;
+
     // notifiedAt === null means the previous delivery attempt failed; retry it.
     if (stateChanged || dueForRepeat || existing.notifiedAt === null) {
       await this.deliver(updated);
     }
+  }
+
+  /** How long the same fingerprint stays silent before it is announced again. */
+  private cooldownMsFor(severity: AlertSeverity): number {
+    const { cooldownMinutes } = this.config.alerts;
+    const minutes = severity === 'critical' ? cooldownMinutes.critical : cooldownMinutes.warning;
+    return minutes * 60_000;
+  }
+
+  /**
+   * Silences one open incident for `minutes`, without touching the condition behind it.
+   *
+   * For the critical you have seen and cannot deal with right now: the row stays open and stays
+   * in the dashboard, the checks keep running, and only the notifications stop. The mute always
+   * expires, and it dies with the incident — if this resolves and later fires again, that is a
+   * new incident and it announces itself.
+   */
+  async mute(id: number, minutes: number): Promise<Alert> {
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MUTE_MINUTES) {
+      throw new BadRequestException(
+        `\`minutes\` must be a whole number between 1 and ${MAX_MUTE_MINUTES}.`,
+      );
+    }
+    const alert = await this.prisma.alert.findUnique({ where: { id } });
+    if (!alert) throw new NotFoundException(`No alert with id ${id}.`);
+    if (alert.resolvedAt !== null) {
+      throw new ConflictException('This alert is already resolved — there is nothing to mute.');
+    }
+    return this.prisma.alert.update({
+      where: { id },
+      data: { mutedUntil: new Date(Date.now() + minutes * 60_000) },
+    });
+  }
+
+  /**
+   * Lifts a mute.
+   *
+   * Deliberately does not notify on the spot. The next poll re-raises the condition, and the
+   * cooldown decides from `notifiedAt` — so an unmuted critical is announced within the minute
+   * anyway, without a duplicate for something the user is already looking at.
+   */
+  async unmute(id: number): Promise<Alert> {
+    const alert = await this.prisma.alert.findUnique({ where: { id } });
+    if (!alert) throw new NotFoundException(`No alert with id ${id}.`);
+    return this.prisma.alert.update({ where: { id }, data: { mutedUntil: null } });
   }
 
   /** Marks a condition as no longer firing, and sends a recovery notice if it was announced. */
@@ -98,7 +162,7 @@ export class AlertsService {
       data: { resolvedAt: new Date() },
     });
 
-    if (existing.notifiedAt && this.config.alerts.notifyRecovery) {
+    if (existing.notifiedAt && this.config.alerts.notifyRecovery && !isMuted(existing)) {
       await this.send({
         severity: 'info',
         kind: existing.kind as Notification['kind'],

@@ -60,6 +60,8 @@ export interface Alert {
   createdAt: string;
   notifiedAt: string | null;
   resolvedAt: string | null;
+  /** Set while notifications are suppressed. Always in the future when it is in force. */
+  mutedUntil: string | null;
 }
 
 export interface CertStatus {
@@ -235,8 +237,13 @@ export function usePoll<T>(path: string, intervalMs = 10_000): PollResult<T> {
   return { data, error, updatedAt, refresh };
 }
 
-export async function post(path: string): Promise<void> {
-  const response = await fetch(path, { method: 'POST' });
+export async function post(path: string, body?: unknown): Promise<void> {
+  const response = await fetch(path, {
+    method: 'POST',
+    ...(body === undefined
+      ? {}
+      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
 }
 

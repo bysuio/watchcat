@@ -92,8 +92,25 @@ a warning in the log.
 |---|---|---|
 | `slack.webhookUrl` | — | Slack Incoming Webhook URL |
 | `discord.webhookUrl` | — | Discord channel webhook URL |
-| `cooldownMinutes` | `30` | Minimum gap before a still-firing condition is announced again. `0` announces once only. |
+| `cooldownMinutes.critical` | `30` | Minimum gap before a still-firing **critical** is announced again. `0` announces once only. |
+| `cooldownMinutes.warning` | `1440` | Same, for **warnings** — once a day. |
 | `notifyRecovery` | `true` | Send a follow-up when something recovers |
+
+`cooldownMinutes` also accepts a bare number, which applies to both severities:
+
+```yaml
+alerts:
+  cooldownMinutes: 30          # same gap for warnings and criticals
+  # or
+  cooldownMinutes:
+    critical: 30
+    warning: 1440
+```
+
+The two defaults differ because the two severities say different things. A critical is "go and
+look now", and repeating it is the point. A warning is "this is drifting" — a disk at 81% will
+still be at 81% in half an hour, and saying so forty-eight times a day is what teaches people to
+mute the channel.
 
 Both channels can be set; each notification goes to both. With no channel set, alerts are still
 recorded and shown in the dashboard — watchcat logs a warning at startup so this is not silent.
@@ -103,13 +120,34 @@ recorded and shown in the dashboard — watchcat logs a warning at startup so th
 A condition is identified by a **fingerprint** (for example `ssl:api.example.com:443:expiry`).
 
 - First time it fires → sent immediately.
-- Still firing, same **state** → silent until `cooldownMinutes` has passed.
+- Still firing, same **state** → silent until the cooldown for its severity has passed.
 - Still firing, **state changed** (14 days left → 7 days left; `running` → `exited`) → sent
   immediately. An escalation is news, not a repeat.
 - Stops firing → resolved, and a recovery notice is sent if the original was.
+- **Muted** → nothing is sent at all, whatever else happens. See below.
 
 This is why a certificate quietly counting down does not notify you every day, but crossing
 each threshold does.
+
+### Muting one alert
+
+For the critical you have already seen and are not going to fix this hour. The **bell** on an
+active alert offers 1h / 8h / 24h / 7d (`POST /api/alerts/:id/mute` with `{"minutes": 60}`,
+`DELETE /api/alerts/:id/mute` to lift it).
+
+While a mute is in force nothing at all is sent for that incident — not the repeats, not an
+escalation from warning to critical, not the recovery notice. Half-muting would make the badge
+in the dashboard a lie. Everything else carries on as before: the check still runs, the row is
+still updated, and the dashboard still shows the alert with the time left on the mute.
+
+Two things a mute deliberately cannot do:
+
+- **Last forever.** The longest is 30 days, and the dashboard offers a week. A critical that was
+  silenced and then forgotten is exactly how an outage gets missed.
+- **Outlive the incident.** Mutes live on the alert row, so when the condition resolves the mute
+  goes with it. If the same thing fires again next week that is a new incident, and it announces
+  itself. To silence a condition permanently, change its threshold or `exclude` it in the config
+  — that is a decision, and it belongs in the file.
 
 ### Clearing the history
 
@@ -244,7 +282,8 @@ pins every core for twenty seconds is not an incident. Disk has no such window �
 does not recover on its own, so waiting only delays the fix.
 
 Crossing from warning into critical re-notifies immediately rather than waiting out
-`alerts.cooldownMinutes`; the situation escalated, it is not a repeat.
+`alerts.cooldownMinutes`; the situation escalated, it is not a repeat. It also moves the alert
+onto the critical cooldown, so from then on it repeats every 30 minutes rather than daily.
 
 ### What is watched
 

@@ -173,6 +173,9 @@ model Alert {
   createdAt   DateTime  @default(now())
   notifiedAt  DateTime?
   resolvedAt  DateTime?
+  /// Notifications for this incident are suppressed until this moment. Always has an end: a
+  /// critical that was silenced and then forgotten is how an outage gets missed.
+  mutedUntil  DateTime?
 
   @@index([createdAt])
   @@index([fingerprint, resolvedAt])

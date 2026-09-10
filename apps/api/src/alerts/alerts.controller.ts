@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AlertsService } from './alerts.service.js';
 
@@ -23,6 +23,19 @@ export class AlertsController {
   @Post('test')
   async test() {
     return this.alerts.sendTest();
+  }
+
+  /** Silences an open alert for `minutes`, leaving the condition itself alone. */
+  @Post(':id/mute')
+  async mute(@Param('id', ParseIntPipe) id: number, @Body('minutes') minutes: number) {
+    const alert = await this.alerts.mute(id, Number(minutes));
+    return { ok: true, mutedUntil: alert.mutedUntil };
+  }
+
+  @Delete(':id/mute')
+  async unmute(@Param('id', ParseIntPipe) id: number) {
+    await this.alerts.unmute(id);
+    return { ok: true };
   }
 
   // Declared before `:id` so "resolved" is not parsed as one.

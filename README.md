@@ -222,12 +222,18 @@ gets wrong, so it is worth stating plainly:
 | Situation                                                            | What happens                                                   |
 | -------------------------------------------------------------------- | -------------------------------------------------------------- |
 | Condition fires for the first time                                   | Notified immediately                                           |
-| Still firing, nothing changed                                        | Silent until `cooldownMinutes` (default 30)                    |
+| Still firing, nothing changed                                        | Repeated every 30 min if critical, once a day if warning        |
 | Still firing, but **worse** — 14 days left → 7, `running` → `exited` | Notified immediately; escalation is news, not a repeat         |
+| Muted from the dashboard                                             | Silent until the mute expires; the check keeps running          |
 | Stops firing                                                         | Resolved, with a recovery notice if the original was announced |
 
 So a certificate quietly counting down does not page you daily, but crossing each threshold does.
 A container flapping through a restart does not alert at all.
+
+A critical you have seen and cannot deal with right now can be **muted** from the alert feed for
+1h / 8h / 24h / 7d. Nothing is sent for it while it is muted, it stays in the dashboard with the
+time left on the mute, and the mute always expires — a silenced critical that never comes back is
+how an outage gets missed.
 
 Traffic rules are evaluated once per minute, and only once that minute has been fully read — the
 tail of a minute can still be arriving several seconds after the clock rolls over, and judging

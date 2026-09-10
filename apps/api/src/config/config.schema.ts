@@ -23,12 +23,30 @@ const sslTarget = z.preprocess(
 
 const webhook = z.object({ webhookUrl: z.url() });
 
+/**
+ * Minimum gap between two notifications for the same fingerprint, per severity. 0 = announce
+ * once and never repeat. A bare number is still accepted and applies to both.
+ *
+ * Warnings repeat once a day by default and criticals every half hour, because the two say
+ * different things. A critical is "go and look now", and repeating it is the point. A warning
+ * is "this is drifting" — a disk at 81% will still be at 81% in thirty minutes, and saying so
+ * forty-eight times a day is what teaches people to mute the channel entirely.
+ */
+const cooldownMinutesSchema = z.preprocess(
+  (value) => (typeof value === 'number' ? { critical: value, warning: value } : value),
+  z
+    .object({
+      critical: z.number().int().min(0).default(30),
+      warning: z.number().int().min(0).default(1440),
+    })
+    .prefault({}),
+);
+
 export const alertsSchema = z
   .object({
     slack: webhook.optional(),
     discord: webhook.optional(),
-    /** Minimum gap between two notifications for the same fingerprint. */
-    cooldownMinutes: z.number().int().min(0).default(30),
+    cooldownMinutes: cooldownMinutesSchema,
     /** Send a follow-up when a failing check goes back to normal. */
     notifyRecovery: z.boolean().default(true),
   })
@@ -225,4 +243,5 @@ export type SslTargetConfig = WatchcatConfig['ssl']['targets'][number];
 export type DockerHostConfig = WatchcatConfig['docker']['hosts'][number];
 export type HostEntryConfig = WatchcatConfig['hosts'][number];
 export type SystemConfig = WatchcatConfig['system'];
+export type CooldownConfig = WatchcatConfig['alerts']['cooldownMinutes'];
 export type TrafficTargetConfig = WatchcatConfig['traffic']['targets'][number];

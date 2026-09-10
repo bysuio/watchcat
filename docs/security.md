@@ -124,7 +124,7 @@ for a host that cannot build, which is most of them, since `pnpm install` OOMs o
 ```
 
 It reads each host's architecture, cross-builds, ships the image with a resumable transfer and
-restarts the agent. `WATCHCAT_AGENT_DIR` (default `watchcat-agent`) says where that host's
+restarts the agent. `WATCHCAT_AGENT_DIR` (default `project/watchcat-agent`) says where that host's
 compose file lives.
 
 watchcat itself — the api and the dashboard — is deployed separately with `./web-build.sh`,

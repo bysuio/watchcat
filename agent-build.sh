@@ -11,14 +11,14 @@
 #   ./agent-build.sh tk --skip-build       ship the image already built here
 #
 # Targets are anything `ssh` accepts — an ~/.ssh/config alias or user@host. WATCHCAT_AGENT_DIR
-# (default: watchcat-agent) is the directory on each remote home holding that host's
+# (default: project/watchcat-agent) is the path under each remote home holding that host's
 # docker-compose.yml and .env. The remote .env is never touched: the token lives there only.
 #
 # Once the image is published to a registry this script stops being needed — the host does
 # `docker compose pull && docker compose up -d` instead (.github/workflows/release-agent.yml).
 set -euo pipefail
 
-DIR="${WATCHCAT_AGENT_DIR:-watchcat-agent}"
+DIR="${WATCHCAT_AGENT_DIR:-project/watchcat-agent}"
 IMAGE="watchcat-agent:latest"
 BUILD=1
 HOSTS=()

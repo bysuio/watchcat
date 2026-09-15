@@ -27,7 +27,7 @@ const webhook = z.object({ webhookUrl: z.url() });
  * Minimum gap between two notifications for the same fingerprint, per severity. 0 = announce
  * once and never repeat. A bare number is still accepted and applies to both.
  *
- * Warnings repeat once a day by default and criticals every half hour, because the two say
+ * Warnings repeat every three days by default and criticals every half hour, because the two say
  * different things. A critical is "go and look now", and repeating it is the point. A warning
  * is "this is drifting" — a disk at 81% will still be at 81% in thirty minutes, and saying so
  * forty-eight times a day is what teaches people to mute the channel entirely.
@@ -37,7 +37,7 @@ const cooldownMinutesSchema = z.preprocess(
   z
     .object({
       critical: z.number().int().min(0).default(30),
-      warning: z.number().int().min(0).default(1440),
+      warning: z.number().int().min(0).default(4320),
     })
     .prefault({}),
 );

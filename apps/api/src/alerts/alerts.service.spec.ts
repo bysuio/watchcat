@@ -202,6 +202,30 @@ describe('AlertsService.raise', () => {
     expect(sent).toHaveLength(2);
   });
 
+  it('repeats on the check that lands on the cooldown, even though the last send took a moment', async () => {
+    // The SSL check runs once a day at the same minute. `notifiedAt` is stamped after the
+    // webhook answers, so the check three days later is a few hundred ms short of three days.
+    const { service, sent } = makeService({ cooldownMinutes: { critical: 30, warning: 3 * 1440 } });
+    (
+      service as unknown as { notifiers: { send: (n: Notification) => Promise<void> }[] }
+    ).notifiers = [
+      {
+        send: async (n) => {
+          vi.advanceTimersByTime(300);
+          sent.push(n);
+        },
+      },
+    ];
+
+    await service.raise(input);
+    for (let day = 1; day <= 3; day += 1) {
+      vi.setSystemTime(Date.UTC(2026, 8, 6 + day, 9, 0, 0, 100));
+      await service.raise(input);
+    }
+
+    expect(sent).toHaveLength(2);
+  });
+
   it('never repeats when the cooldown for that severity is 0', async () => {
     const { service, sent } = makeService({ cooldownMinutes: { critical: 0, warning: 0 } });
 

@@ -36,11 +36,11 @@ alerts:
   discord:
     webhookUrl: ${DISCORD_WEBHOOK_URL}
   # A condition that keeps firing is re-announced at most this often. 0 = announce once only.
-  # A bare number applies to both severities. Warnings are daily by default: a disk at 81% will
-  # still be at 81% in half an hour, and repeating that is what gets a channel muted for good.
+  # A bare number applies to both severities. Warnings repeat every 3 days by default: a disk at
+  # 81% will still be at 81% in half an hour, and repeating that is what gets a channel muted.
   cooldownMinutes:
     critical: 30
-    warning: 1440
+    warning: 4320
   # Send a follow-up when something goes back to normal.
   notifyRecovery: true
 

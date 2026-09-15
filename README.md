@@ -222,7 +222,7 @@ gets wrong, so it is worth stating plainly:
 | Situation                                                            | What happens                                                   |
 | -------------------------------------------------------------------- | -------------------------------------------------------------- |
 | Condition fires for the first time                                   | Notified immediately                                           |
-| Still firing, nothing changed                                        | Repeated every 30 min if critical, once a day if warning        |
+| Still firing, nothing changed                                        | Repeated every 30 min if critical, every 3 days if warning      |
 | Still firing, but **worse** — 14 days left → 7, `running` → `exited` | Notified immediately; escalation is news, not a repeat         |
 | Muted from the dashboard                                             | Silent until the mute expires; the check keeps running          |
 | Stops firing                                                         | Resolved, with a recovery notice if the original was announced |

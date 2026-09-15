@@ -15,6 +15,13 @@ import { SlackNotifier } from './notifiers/slack.notifier.js';
 /** Longest a mute may run: a month. Beyond that, the condition belongs in the config, not here. */
 export const MAX_MUTE_MINUTES = 30 * 24 * 60;
 
+/**
+ * How early a repeat may go out. `notifiedAt` is stamped after the webhook answers, so a check on
+ * a fixed schedule — SSL, once a day — always lands slightly short of the cooldown, and without
+ * this a three-day cooldown repeats every four days. Half the smallest cooldown (1 minute).
+ */
+const REPEAT_SLACK_MS = 30_000;
+
 /** True while notifications for this incident are suppressed. */
 export function isMuted(alert: { mutedUntil: Date | null }, now = Date.now()): boolean {
   return alert.mutedUntil !== null && alert.mutedUntil.getTime() > now;
@@ -82,7 +89,7 @@ export class AlertsService {
     const dueForRepeat =
       cooldownMs > 0 &&
       existing.notifiedAt !== null &&
-      Date.now() - existing.notifiedAt.getTime() >= cooldownMs;
+      Date.now() - existing.notifiedAt.getTime() >= cooldownMs - REPEAT_SLACK_MS;
 
     const updated = await this.prisma.alert.update({
       where: { id: existing.id },

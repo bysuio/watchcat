@@ -93,7 +93,7 @@ a warning in the log.
 | `slack.webhookUrl` | — | Slack Incoming Webhook URL |
 | `discord.webhookUrl` | — | Discord channel webhook URL |
 | `cooldownMinutes.critical` | `30` | Minimum gap before a still-firing **critical** is announced again. `0` announces once only. |
-| `cooldownMinutes.warning` | `1440` | Same, for **warnings** — once a day. |
+| `cooldownMinutes.warning` | `4320` | Same, for **warnings** — every three days. |
 | `notifyRecovery` | `true` | Send a follow-up when something recovers |
 
 `cooldownMinutes` also accepts a bare number, which applies to both severities:
@@ -104,7 +104,7 @@ alerts:
   # or
   cooldownMinutes:
     critical: 30
-    warning: 1440
+    warning: 4320
 ```
 
 The two defaults differ because the two severities say different things. A critical is "go and
@@ -283,7 +283,7 @@ does not recover on its own, so waiting only delays the fix.
 
 Crossing from warning into critical re-notifies immediately rather than waiting out
 `alerts.cooldownMinutes`; the situation escalated, it is not a repeat. It also moves the alert
-onto the critical cooldown, so from then on it repeats every 30 minutes rather than daily.
+onto the critical cooldown, so from then on it repeats every 30 minutes rather than every three days.
 
 ### What is watched
 

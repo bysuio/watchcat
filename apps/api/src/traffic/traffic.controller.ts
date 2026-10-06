@@ -1,4 +1,5 @@
 import { Controller, Get, Query } from '@nestjs/common';
+import { parseTimeRange, spanMinutes, stepMinutesFor } from '../common/time-range.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TrafficService } from './traffic.service.js';
 
@@ -49,13 +50,23 @@ export class TrafficController {
     private readonly traffic: TrafficService,
   ) {}
 
+  /**
+   * `?minutes=` is the rolling window the live dashboard uses; `?from=&to=` pins an explicit
+   * one and wins when both are given.
+   */
   @Get()
-  async series(@Query('minutes') minutes?: string) {
-    const window = Math.min(Math.max(Number(minutes) || 60, 5), 1440);
-    const since = new Date(Date.now() - window * MINUTE_MS);
+  async series(
+    @Query('minutes') minutes?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const range = parseTimeRange(from, to);
+    const window = range ? spanMinutes(range) : Math.min(Math.max(Number(minutes) || 60, 5), 1440);
+    const start = range ? range.from : new Date(Date.now() - window * MINUTE_MS);
+    const end = range ? range.to : new Date();
 
     const rows = await this.prisma.trafficBucket.findMany({
-      where: { bucketStart: { gte: since } },
+      where: { bucketStart: { gte: start, lte: end } },
       orderBy: { bucketStart: 'asc' },
     });
 
@@ -74,25 +85,38 @@ export class TrafficController {
       byTarget.set(row.target, list);
     }
 
-    const step = Math.ceil(window / MAX_POINTS);
+    const step = stepMinutesFor(window, MAX_POINTS);
     return {
       window,
       stepMinutes: step,
+      from: start.toISOString(),
+      to: end.toISOString(),
       series: [...byTarget.entries()]
         .map(([target, points]) => ({ target, points: downsample(points, step) }))
         .sort((a, b) => a.target.localeCompare(b.target)),
     };
   }
 
+  /**
+   * Totals per target. Without a range that is the three rolling windows the table shows; with
+   * one it is a single `range` total, because "last 24h" means nothing while looking at March.
+   */
   @Get('summary')
-  async summary() {
-    const windows = { m5: 5, h1: 60, h24: 1440 };
+  async summary(@Query('from') from?: string, @Query('to') to?: string) {
+    const range = parseTimeRange(from, to);
+    const windows: Record<string, { gte: Date; lte?: Date }> = range
+      ? { range: { gte: range.from, lte: range.to } }
+      : {
+          m5: { gte: new Date(Date.now() - 5 * MINUTE_MS) },
+          h1: { gte: new Date(Date.now() - 60 * MINUTE_MS) },
+          h24: { gte: new Date(Date.now() - 1440 * MINUTE_MS) },
+        };
 
     const entries = await Promise.all(
-      Object.entries(windows).map(async ([key, minutes]) => {
+      Object.entries(windows).map(async ([key, bucketStart]) => {
         const rows = await this.prisma.trafficBucket.groupBy({
           by: ['target'],
-          where: { bucketStart: { gte: new Date(Date.now() - minutes * MINUTE_MS) } },
+          where: { bucketStart },
           _sum: { requests: true, s4xx: true, s5xx: true, bytes: true },
           _max: { p95Ms: true },
         });

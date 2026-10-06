@@ -1,9 +1,13 @@
 import { Controller, Get, Post, Query } from '@nestjs/common';
+import { parseTimeRange, spanMinutes, stepMinutesFor } from '../common/time-range.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { downsampleMetrics } from './downsample.js';
 import { SystemService } from './system.service.js';
 
 const MAX_HISTORY_MINUTES = 7 * 24 * 60;
+/** Points per host the history endpoint will return; longer ranges are bucketed down to it. */
+const MAX_POINTS = 240;
 
 @Controller('api/system')
 export class SystemController {
@@ -38,16 +42,35 @@ export class SystemController {
     };
   }
 
-  /** The series behind the dashboard charts. */
+  /**
+   * The series behind the dashboard charts: `?minutes=` for the rolling window, `?from=&to=`
+   * for an explicit one.
+   */
   @Get('history')
-  async history(@Query('minutes') minutes?: string) {
-    const window = Math.min(Math.max(Number(minutes) || 180, 5), MAX_HISTORY_MINUTES);
+  async history(
+    @Query('minutes') minutes?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const range = parseTimeRange(from, to);
+    const window = range
+      ? spanMinutes(range)
+      : Math.min(Math.max(Number(minutes) || 180, 5), MAX_HISTORY_MINUTES);
+    const start = range ? range.from : new Date(Date.now() - window * 60_000);
+    const end = range ? range.to : new Date();
+
+    const rows = await this.prisma.hostMetric.findMany({
+      where: { at: { gte: start, lte: end } },
+      orderBy: { at: 'asc' },
+    });
+
+    const step = stepMinutesFor(window, MAX_POINTS);
     return {
       minutes: window,
-      items: await this.prisma.hostMetric.findMany({
-        where: { at: { gte: new Date(Date.now() - window * 60_000) } },
-        orderBy: { at: 'asc' },
-      }),
+      stepMinutes: step,
+      from: start.toISOString(),
+      to: end.toISOString(),
+      items: downsampleMetrics(rows, step),
     };
   }
 

@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { parseTimeRange } from '../common/time-range.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AlertsService } from './alerts.service.js';
 
@@ -9,11 +10,25 @@ export class AlertsController {
     private readonly alerts: AlertsService,
   ) {}
 
+  /**
+   * `?from=&to=` narrows the feed to alerts raised in that window. The two counts stay global:
+   * they drive "Clear resolved" and the header, and both are about right now, not about the
+   * window being read.
+   */
   @Get()
-  async list(@Query('limit') limit?: string) {
+  async list(
+    @Query('limit') limit?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     const take = Math.min(Number(limit) || 50, 200);
+    const range = parseTimeRange(from, to);
     const [items, activeCount, resolvedCount] = await Promise.all([
-      this.prisma.alert.findMany({ orderBy: { createdAt: 'desc' }, take }),
+      this.prisma.alert.findMany({
+        where: range ? { createdAt: { gte: range.from, lte: range.to } } : undefined,
+        orderBy: { createdAt: 'desc' },
+        take,
+      }),
       this.prisma.alert.count({ where: { resolvedAt: null } }),
       this.prisma.alert.count({ where: { resolvedAt: { not: null } } }),
     ]);

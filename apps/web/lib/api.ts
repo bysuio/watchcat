@@ -155,6 +155,9 @@ export interface TrafficPoint {
 export interface TrafficSeries {
   window: number;
   stepMinutes: number;
+  /** The window actually queried, as ISO instants. */
+  from: string;
+  to: string;
   series: { target: string; points: TrafficPoint[] }[];
 }
 
@@ -172,6 +175,8 @@ export interface TrafficSummary {
     m5?: TrafficSummaryWindow;
     h1?: TrafficSummaryWindow;
     h24?: TrafficSummaryWindow;
+    /** Present instead of the three rolling windows when a date range was asked for. */
+    range?: TrafficSummaryWindow;
   }[];
 }
 
@@ -183,7 +188,8 @@ export interface PollResult<T> {
 }
 
 /**
- * Polls a JSON endpoint on an interval.
+ * Polls a JSON endpoint on an interval. `intervalMs` of 0 fetches once and stops, which is what
+ * a panel showing a past date wants: that window is finished, and re-asking cannot change it.
  *
  * Deliberately a plain hook rather than a data library: the dashboard has four endpoints and
  * no cache invalidation to speak of, and every dependency here is one more thing between a
@@ -223,10 +229,11 @@ export function usePoll<T>(path: string, intervalMs = 10_000): PollResult<T> {
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
-    const timer = setInterval(() => void load(controller.signal), intervalMs);
+    const timer =
+      intervalMs > 0 ? setInterval(() => void load(controller.signal), intervalMs) : null;
     return () => {
       controller.abort();
-      clearInterval(timer);
+      if (timer) clearInterval(timer);
     };
   }, [load, intervalMs]);
 

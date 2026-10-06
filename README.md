@@ -128,6 +128,34 @@ For a server watchcat does not run on, the agent serves the log too — one more
 only thing a watched host installs. It ships the bytes and nothing else, so the parsing stays
 here and nginx, Apache or anything else that appends to a file all work.
 
+### Reading a past date
+
+The dashboard's header carries a range picker. Pick a start and an end day — or `Today`, `7d`,
+`30d`, or the arrows to step the window back — and **request traffic, the host charts and the
+alert feed** show those days instead of the rolling window, and stop polling. The range lives in
+the URL (`?from=2026-09-01&to=2026-09-09`), so a window worth talking about can be pasted to
+someone else, and Back returns to the one before it. `Live` returns to the present.
+
+Certificates, container state and the host meters keep no history — each is a single row that is
+overwritten on every check — so those panels go on showing the current state, and the banner
+under the header says so. How far back a range can reach is what retention allows: 30 days of
+traffic (`traffic.retentionDays`), 14 days of resource samples (`system.retentionDays`), 90 days
+of alerts and container events.
+
+The same window is a query parameter on the API, as `YYYY-MM-DD` (a UTC day) or a full instant:
+
+```bash
+curl 'localhost:8080/api/traffic?from=2026-09-01&to=2026-09-09'
+curl 'localhost:8080/api/traffic/summary?from=2026-09-01&to=2026-09-09'
+curl 'localhost:8080/api/system/history?from=2026-09-01&to=2026-09-09'
+curl 'localhost:8080/api/alerts?from=2026-09-01&to=2026-09-09&limit=200'
+curl 'localhost:8080/api/containers/events?from=2026-09-01&to=2026-09-09'
+```
+
+Both bounds are required together, the end day is included whole, and a range may not span more
+than 92 days. The dashboard sends instants rather than dates, so a day means the viewer's day
+whatever zone the server keeps.
+
 ## Quick start
 
 ```bash

@@ -3,6 +3,7 @@
 import { BellOff, BellRing, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Alert, del, post, usePoll } from '@/lib/api';
+import { type DateRange, formatRange, rangeParams } from '@/lib/range';
 import { formatSince, formatUntil } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
@@ -27,13 +28,18 @@ function isMuted(alert: Alert): boolean {
   return alert.mutedUntil !== null && new Date(alert.mutedUntil).getTime() > Date.now();
 }
 
-export function AlertFeed() {
+export function AlertFeed({ range }: { range: DateRange | null }) {
+  // A finished window is asked for once and holds still; only the live feed keeps polling.
+  // The limit is raised with it, because days of history through a 40-row window is a keyhole.
   const { data, refresh } = usePoll<{
     items: Alert[];
     activeCount: number;
     resolvedCount: number;
     channels: string[];
-  }>('/api/alerts?limit=40', 10_000);
+  }>(
+    range ? `/api/alerts?${rangeParams(range)}&limit=200` : '/api/alerts?limit=40',
+    range ? 0 : 10_000,
+  );
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -127,7 +133,7 @@ export function AlertFeed() {
       {items.length === 0 ? (
         <Empty>
           <BellRing aria-hidden className="mx-auto mb-2 size-5 opacity-40" />
-          Nothing has fired yet.
+          {range ? `Nothing fired on ${formatRange(range)}.` : 'Nothing has fired yet.'}
         </Empty>
       ) : (
         <ul className="divide-y divide-hairline/60">

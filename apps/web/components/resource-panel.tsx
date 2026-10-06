@@ -4,6 +4,7 @@ import { Cpu, HardDrive, MemoryStick, RefreshCw, Server } from 'lucide-react';
 import { useState } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis } from 'recharts';
 import { type HostMetric, type HostStatus, post, usePoll } from '@/lib/api';
+import { type DateRange, formatRange, historyQuery, spansDays } from '@/lib/range';
 import { formatBytes, formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
@@ -109,14 +110,26 @@ const AXIS = {
 /** Recharts replays its draw-in on every poll; without this the chart flickers every 15s. */
 const NO_ANIMATION = { isAnimationActive: false } as const;
 
+/** A clock alone cannot place a point once the window covers more than one day. */
+function tickFormatter(multiDay: boolean): (t: number) => string {
+  return (t) =>
+    new Date(t).toLocaleString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(multiDay ? { month: 'numeric', day: 'numeric' } : {}),
+    });
+}
+
 function Sparkline({
   title,
   points,
   dataKey,
+  multiDay,
 }: {
   title: string;
   points: { t: number; cpuPercent: number | null; memoryPercent: number | null }[];
   dataKey: 'cpuPercent' | 'memoryPercent';
+  multiDay: boolean;
 }) {
   return (
     <figure>
@@ -128,10 +141,8 @@ function Sparkline({
             dataKey="t"
             {...AXIS}
             axisLine={{ stroke: 'var(--axis)' }}
-            minTickGap={48}
-            tickFormatter={(t: number) =>
-              new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            }
+            minTickGap={multiDay ? 72 : 48}
+            tickFormatter={tickFormatter(multiDay)}
           />
           <YAxis {...AXIS} axisLine={false} width={40} domain={[0, 100]} unit="%" />
           <Area
@@ -160,14 +171,21 @@ function uptimeOf(seconds: number | null): string {
   return `${hours}h ${Math.floor((seconds % 3_600) / 60)}m`;
 }
 
+/** What the charts are covering, for their captions. */
+function chartWindow(range: DateRange | null): string {
+  return range ? formatRange(range) : 'last 3 hours';
+}
+
 function HostSection({
   host,
   thresholds,
   history,
+  range,
 }: {
   host: HostStatus;
   thresholds: SystemResponse['thresholds'];
   history: HostMetric[];
+  range: DateRange | null;
 }) {
   const points = history
     .filter((metric) => metric.host === host.host)
@@ -266,19 +284,31 @@ function HostSection({
 
       {points.length > 1 ? (
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <Sparkline title="CPU, last 3 hours" points={points} dataKey="cpuPercent" />
-          <Sparkline title="Memory, last 3 hours" points={points} dataKey="memoryPercent" />
+          <Sparkline
+            title={`CPU, ${chartWindow(range)}`}
+            points={points}
+            dataKey="cpuPercent"
+            multiDay={spansDays(range)}
+          />
+          <Sparkline
+            title={`Memory, ${chartWindow(range)}`}
+            points={points}
+            dataKey="memoryPercent"
+            multiDay={spansDays(range)}
+          />
         </div>
       ) : null}
     </div>
   );
 }
 
-export function ResourcePanel() {
+export function ResourcePanel({ range }: { range: DateRange | null }) {
+  // The meters stay live even inside a range: HostStatus is a single upserted row, so there is
+  // no reading from the 3rd to show. Only the charts, which are per-poll samples, move.
   const { data, refresh } = usePoll<SystemResponse>('/api/system', 15_000);
   const { data: history } = usePoll<{ items: HostMetric[] }>(
-    `/api/system/history?minutes=${HISTORY_MINUTES}`,
-    60_000,
+    `/api/system/history${historyQuery(range, `minutes=${HISTORY_MINUTES}`)}`,
+    range ? 0 : 60_000,
   );
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -301,7 +331,11 @@ export function ResourcePanel() {
   return (
     <CollapsibleCard
       title="Host resources"
-      subtitle={`Last read ${formatSince(data?.lastRunAt)}`}
+      subtitle={
+        range
+          ? `Meters: last read ${formatSince(data?.lastRunAt)} · charts: ${formatRange(range)}`
+          : `Last read ${formatSince(data?.lastRunAt)}`
+      }
       action={
         <div className="flex items-center gap-2">
           <ActionError message={failure} />
@@ -320,6 +354,7 @@ export function ResourcePanel() {
               host={host}
               thresholds={data.thresholds}
               history={history?.items ?? []}
+              range={range}
             />
           ))}
         </div>

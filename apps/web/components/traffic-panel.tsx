@@ -21,6 +21,7 @@ import {
   type TrafficSummary,
   usePoll,
 } from '@/lib/api';
+import { type DateRange, formatRange, historyQuery, spansDays } from '@/lib/range';
 import { formatBytes, formatNumber } from '@/lib/utils';
 import { Button } from './ui/button';
 import { CardBody, CollapsibleCard, Empty } from './ui/card';
@@ -44,11 +45,18 @@ const AXIS = { stroke: 'var(--axis)', fontSize: 11, tickLine: false } as const;
  */
 const NO_ANIMATION = { isAnimationActive: false } as const;
 
-function formatClock(t: number, stepMinutes: number): string {
+/**
+ * `14:30`, or `9/3 14:00` once the window covers more than one day — a clock alone cannot say
+ * which day a point belongs to.
+ */
+function formatClock(t: number, stepMinutes: number, multiDay = false): string {
   const date = new Date(t);
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
-  return stepMinutes >= 60 ? `${hh}:00` : `${hh}:${mm}`;
+  const clock = stepMinutes >= 60 ? `${hh}:00` : `${hh}:${mm}`;
+  if (!multiDay) return clock;
+  const day = `${date.getMonth() + 1}/${date.getDate()}`;
+  return stepMinutes >= 1440 ? day : `${day} ${clock}`;
 }
 
 /** Sums every target's points onto one timeline, for the "All targets" view. */
@@ -82,11 +90,13 @@ function ChartTooltip({
   active,
   payload,
   stepMinutes,
+  multiDay,
   rows,
 }: {
   active?: boolean;
   payload?: { payload: TrafficPoint }[];
   stepMinutes: number;
+  multiDay?: boolean;
   rows: (point: TrafficPoint) => TooltipRow[];
 }) {
   if (!active || !payload?.length) return null;
@@ -94,7 +104,9 @@ function ChartTooltip({
 
   return (
     <div className="rounded-lg border border-hairline bg-raised px-3 py-2 text-xs shadow-lg">
-      <p className="tabular mb-1 font-medium text-ink">{formatClock(point.t, stepMinutes)}</p>
+      <p className="tabular mb-1 font-medium text-ink">
+        {formatClock(point.t, stepMinutes, multiDay)}
+      </p>
       <ul className="space-y-0.5">
         {rows(point).map((row) => (
           <li key={row.label} className="flex items-center gap-2">
@@ -127,12 +139,25 @@ function Legend({ items }: { items: { label: string; color: string }[] }) {
   );
 }
 
-export function TrafficPanel({ overview }: { overview: Overview | null }) {
+export function TrafficPanel({
+  overview,
+  range,
+}: {
+  overview: Overview | null;
+  range: DateRange | null;
+}) {
   const [minutes, setMinutes] = useState<number>(60);
   const [target, setTarget] = useState<string>(ALL);
 
-  const { data } = usePoll<TrafficSeries>(`/api/traffic?minutes=${minutes}`, 15_000);
-  const { data: summary } = usePoll<TrafficSummary>('/api/traffic/summary', 15_000);
+  const { data } = usePoll<TrafficSeries>(
+    `/api/traffic${historyQuery(range, `minutes=${minutes}`)}`,
+    range ? 0 : 15_000,
+  );
+  const { data: summary } = usePoll<TrafficSummary>(
+    `/api/traffic/summary${historyQuery(range, '')}`,
+    range ? 0 : 15_000,
+  );
+  const multiDay = spansDays(range);
 
   const targets = useMemo(
     () => (data?.series ?? []).map((s) => s.target).sort((a, b) => a.localeCompare(b)),
@@ -184,22 +209,31 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
               </option>
             ))}
           </select>
-          {WINDOWS.map((window) => (
-            <Button
-              key={window.label}
-              active={minutes === window.minutes}
-              onClick={() => setMinutes(window.minutes)}
-            >
-              {window.label}
-            </Button>
-          ))}
+          {range
+            ? null
+            : WINDOWS.map((window) => (
+                <Button
+                  key={window.label}
+                  active={minutes === window.minutes}
+                  onClick={() => setMinutes(window.minutes)}
+                >
+                  {window.label}
+                </Button>
+              ))}
         </div>
       }
     >
       {points.length === 0 ? (
         <Empty>
-          No requests recorded yet in this window. If nginx is serving traffic, check that the log
-          format matches <code>traffic.format</code> and that your targets match a host or upstream.
+          {range ? (
+            <>No requests were recorded on {formatRange(range)}.</>
+          ) : (
+            <>
+              No requests recorded yet in this window. If nginx is serving traffic, check that the
+              log format matches <code>traffic.format</code> and that your targets match a host or
+              upstream.
+            </>
+          )}
         </Empty>
       ) : (
         <CardBody className="space-y-6">
@@ -214,8 +248,8 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                   dataKey="t"
                   {...AXIS}
                   axisLine={{ stroke: 'var(--axis)' }}
-                  tickFormatter={(t: number) => formatClock(t, step)}
-                  minTickGap={40}
+                  tickFormatter={(t: number) => formatClock(t, step, multiDay)}
+                  minTickGap={multiDay ? 64 : 40}
                 />
                 <YAxis {...AXIS} axisLine={false} width={44} allowDecimals={false} />
                 <Tooltip
@@ -223,6 +257,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                   content={
                     <ChartTooltip
                       stepMinutes={step}
+                      multiDay={multiDay}
                       rows={(point) => [
                         { label: 'Requests', value: formatNumber(point.requests) },
                         { label: '4xx', value: formatNumber(point.s4xx) },
@@ -264,8 +299,8 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                       dataKey="t"
                       {...AXIS}
                       axisLine={{ stroke: 'var(--axis)' }}
-                      tickFormatter={(t: number) => formatClock(t, step)}
-                      minTickGap={40}
+                      tickFormatter={(t: number) => formatClock(t, step, multiDay)}
+                      minTickGap={multiDay ? 64 : 40}
                     />
                     <YAxis {...AXIS} axisLine={false} width={44} allowDecimals={false} />
                     <Tooltip
@@ -273,6 +308,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                       content={
                         <ChartTooltip
                           stepMinutes={step}
+                          multiDay={multiDay}
                           rows={(point) => [
                             {
                               label: '4xx client',
@@ -326,8 +362,8 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                     dataKey="t"
                     {...AXIS}
                     axisLine={{ stroke: 'var(--axis)' }}
-                    tickFormatter={(t: number) => formatClock(t, step)}
-                    minTickGap={40}
+                    tickFormatter={(t: number) => formatClock(t, step, multiDay)}
+                    minTickGap={multiDay ? 64 : 40}
                   />
                   <YAxis {...AXIS} axisLine={false} width={52} />
                   <Tooltip
@@ -335,6 +371,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
                     content={
                       <ChartTooltip
                         stepMinutes={step}
+                        multiDay={multiDay}
                         rows={(point) => [
                           { label: 'p95', value: `${formatNumber(point.p95Ms)} ms` },
                         ]}
@@ -355,7 +392,7 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
             </figure>
           </div>
 
-          <TrafficTable summary={summary} />
+          <TrafficTable summary={summary} range={range} />
         </CardBody>
       )}
     </CollapsibleCard>
@@ -363,53 +400,81 @@ export function TrafficPanel({ overview }: { overview: Overview | null }) {
 }
 
 /** The table view. It is also the relief for status hues that sit under 3:1 on light. */
-function TrafficTable({ summary }: { summary: TrafficSummary | null }) {
+function TrafficTable({
+  summary,
+  range,
+}: {
+  summary: TrafficSummary | null;
+  range: DateRange | null;
+}) {
   const items = summary?.items ?? [];
   if (items.length === 0) return null;
+
+  // A range replaces the three rolling windows with one total for the days being read: "last
+  // 24h" is not a column you can put next to September.
+  const totalsOf = (item: (typeof items)[number]) => (range ? item.range : item.h24);
+  const suffix = range ? '' : ' (24h)';
 
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[38rem] text-sm">
         <caption className="mb-2 text-left text-xs font-medium text-ink-2">
-          Totals by target
+          Totals by target{range ? ` · ${formatRange(range)}` : ''}
         </caption>
         <thead>
           <tr className="border-b border-hairline text-left text-xs text-ink-muted">
             <th className="py-2 pr-4 font-medium">Target</th>
-            <th className="py-2 pr-4 text-right font-medium">Last 5m</th>
-            <th className="py-2 pr-4 text-right font-medium">Last 1h</th>
-            <th className="py-2 pr-4 text-right font-medium">Last 24h</th>
-            <th className="py-2 pr-4 text-right font-medium">4xx / 5xx (24h)</th>
+            {range ? (
+              <th className="py-2 pr-4 text-right font-medium">Requests</th>
+            ) : (
+              <>
+                <th className="py-2 pr-4 text-right font-medium">Last 5m</th>
+                <th className="py-2 pr-4 text-right font-medium">Last 1h</th>
+                <th className="py-2 pr-4 text-right font-medium">Last 24h</th>
+              </>
+            )}
+            <th className="py-2 pr-4 text-right font-medium">4xx / 5xx{suffix}</th>
             <th className="py-2 pr-4 text-right font-medium">Peak p95</th>
-            <th className="py-2 text-right font-medium">Bytes (24h)</th>
+            <th className="py-2 text-right font-medium">Bytes{suffix}</th>
           </tr>
         </thead>
         <tbody className="tabular">
-          {items.map((item) => (
-            <tr key={item.target} className="border-b border-hairline/60 last:border-0">
-              <td className="py-2 pr-4 font-medium text-ink">{item.target}</td>
-              <td className="py-2 pr-4 text-right text-ink-2">
-                {formatNumber(item.m5?.requests ?? 0)}
-              </td>
-              <td className="py-2 pr-4 text-right text-ink-2">
-                {formatNumber(item.h1?.requests ?? 0)}
-              </td>
-              <td className="py-2 pr-4 text-right text-ink-2">
-                {formatNumber(item.h24?.requests ?? 0)}
-              </td>
-              <td className="py-2 pr-4 text-right">
-                <span className="text-ink-2">{formatNumber(item.h24?.s4xx ?? 0)}</span>
-                <span className="text-ink-muted"> / </span>
-                <span className={item.h24?.s5xx ? 'font-medium text-critical' : 'text-ink-2'}>
-                  {formatNumber(item.h24?.s5xx ?? 0)}
-                </span>
-              </td>
-              <td className="py-2 pr-4 text-right text-ink-2">
-                {item.h24?.peakP95Ms ? `${formatNumber(item.h24.peakP95Ms)} ms` : '—'}
-              </td>
-              <td className="py-2 text-right text-ink-2">{formatBytes(item.h24?.bytes ?? 0)}</td>
-            </tr>
-          ))}
+          {items.map((item) => {
+            const totals = totalsOf(item);
+            return (
+              <tr key={item.target} className="border-b border-hairline/60 last:border-0">
+                <td className="py-2 pr-4 font-medium text-ink">{item.target}</td>
+                {range ? (
+                  <td className="py-2 pr-4 text-right text-ink-2">
+                    {formatNumber(totals?.requests ?? 0)}
+                  </td>
+                ) : (
+                  <>
+                    <td className="py-2 pr-4 text-right text-ink-2">
+                      {formatNumber(item.m5?.requests ?? 0)}
+                    </td>
+                    <td className="py-2 pr-4 text-right text-ink-2">
+                      {formatNumber(item.h1?.requests ?? 0)}
+                    </td>
+                    <td className="py-2 pr-4 text-right text-ink-2">
+                      {formatNumber(item.h24?.requests ?? 0)}
+                    </td>
+                  </>
+                )}
+                <td className="py-2 pr-4 text-right">
+                  <span className="text-ink-2">{formatNumber(totals?.s4xx ?? 0)}</span>
+                  <span className="text-ink-muted"> / </span>
+                  <span className={totals?.s5xx ? 'font-medium text-critical' : 'text-ink-2'}>
+                    {formatNumber(totals?.s5xx ?? 0)}
+                  </span>
+                </td>
+                <td className="py-2 pr-4 text-right text-ink-2">
+                  {totals?.peakP95Ms ? `${formatNumber(totals.peakP95Ms)} ms` : '—'}
+                </td>
+                <td className="py-2 text-right text-ink-2">{formatBytes(totals?.bytes ?? 0)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

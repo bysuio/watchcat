@@ -67,6 +67,7 @@ function makeService(docker: DockerOptions, hosts: ResolvedHost[], stored: Row[]
   const alerts = { resolveForRemovedTargets } as unknown as AlertsService;
   const config = {
     sourcePath: '/etc/watchcat/watchcat.yml',
+    alerts: { unreachableAfterSeconds: 0 },
     docker: { socketPath: '/var/run/docker.sock', ...docker },
   } as unknown as WatchcatConfigService;
 
@@ -163,6 +164,7 @@ describe('DockerService.forgetMissingBefore', () => {
     const resolve = vi.fn(async () => undefined);
     const config = {
       sourcePath: '/etc/watchcat/watchcat.yml',
+      alerts: { unreachableAfterSeconds: 0 },
       docker: {
         enabled: true,
         socketPath: '/var/run/docker.sock',
@@ -223,7 +225,7 @@ describe('clientOptions', () => {
 });
 
 /** Prisma double that keeps container rows in a map, enough to observe reconcile's effects. */
-function pollHarness() {
+function pollHarness(unreachableAfterSeconds = 0) {
   const rows = new Map<string, Row & { state: string; health: string; failStreak: number }>();
   const prisma = {
     containerStatus: {
@@ -270,6 +272,7 @@ function pollHarness() {
 
   const config = {
     sourcePath: '/etc/watchcat/watchcat.yml',
+    alerts: { unreachableAfterSeconds },
     docker: {
       enabled: true,
       include: ['*'],
@@ -433,6 +436,26 @@ describe('DockerService.poll over a watchcat agent', () => {
 
     expect(raised.map((a) => a.fingerprint)).toEqual(['container:app-a/_daemon:unreachable']);
     expect(raised[0]?.title).toMatch(/watchcat agent/);
+  });
+
+  it('waits out the grace before paging an agent it cannot reach', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-10-05T08:49:30Z'));
+      const { service, raised } = serviceWith(new Error('timeout'), pollHarness(90));
+
+      // Four polls 30s apart: the drops seen in practice last under a minute.
+      for (let i = 0; i < 3; i++) {
+        await service.poll();
+        vi.setSystemTime(Date.now() + 30_000);
+      }
+      expect(raised).toEqual([]);
+
+      await service.poll();
+      expect(raised.map((a) => a.fingerprint)).toEqual(['container:app-a/_daemon:unreachable']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('raises the daemon alert when the agent reached us but not its own daemon', async () => {

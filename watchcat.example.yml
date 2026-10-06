@@ -43,6 +43,9 @@ alerts:
     warning: 4320
   # Send a follow-up when something goes back to normal.
   notifyRecovery: true
+  # A host has to stay unreachable this long before it is paged. Drops between servers of
+  # 30-60 seconds come and go on their own. 0 = page the first failed poll.
+  unreachableAfterSeconds: 90
 
 # ---------------------------------------------------------------------------
 # TLS certificate expiry

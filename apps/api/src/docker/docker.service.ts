@@ -3,6 +3,7 @@ import Docker from 'dockerode';
 import { AlertsService } from '../alerts/alerts.service.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { AgentClient } from '../hosts/agent.client.js';
+import { describeError, OutageClock } from '../hosts/outage.js';
 import { targetKey, type ResolvedHost } from '../hosts/host.types.js';
 import { HostsService } from '../hosts/hosts.service.js';
 import { HISTORY_RETENTION_DAYS } from '../maintenance/retention.js';
@@ -58,6 +59,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
   private lastRunAt: Date | null = null;
   /** Hosts already logged as not reporting containers, so the notice appears once, not per poll. */
   private readonly quietHosts = new Set<string>();
+  private readonly outages: OutageClock;
 
   constructor(
     private readonly config: WatchcatConfigService,
@@ -67,6 +69,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     private readonly agents: AgentClient,
   ) {
     this.hosts = hostsService.hosts.map((resolved) => this.client(resolved));
+    this.outages = new OutageClock(config.alerts.unreachableAfterSeconds * 1_000);
   }
 
   /** Builds the Docker client for a host, or none at all when an agent answers for it. */
@@ -155,6 +158,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
         return;
       }
 
+      this.outages.recovered(host.resolved.name);
       await this.alerts.resolve(
         daemonFingerprint(host.resolved),
         `Reconnected to the Docker daemon at \`${host.resolved.endpoint}\`; ` +
@@ -170,8 +174,12 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       // A failed poll means we are blind, which is worse than any single unhealthy container.
       this.logger.error(
-        `Docker poll failed for ${host.resolved.name} (${host.resolved.endpoint}): ${String(error)}`,
+        `Docker poll failed for ${host.resolved.name} (${host.resolved.endpoint}): ` +
+          describeError(error),
       );
+      // A drop shorter than `alerts.unreachableAfterSeconds` is logged, not paged: it recovers
+      // within a poll or two, and a critical that resolves itself in the same minute is noise.
+      if (!this.outages.failed(host.resolved.name)) return;
       // Raising the alert writes to SQLite, which is itself likely to fail when the host is
       // unhealthy enough to break the Docker poll. `poll()` is called as `void this.poll()`
       // from the interval, so letting that reject would kill the process.
@@ -193,7 +201,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
         : `Cannot reach the Docker daemon${where}`,
       message:
         `watchcat could not talk to \`${host.resolved.endpoint}\`, so container ` +
-        `health${where} is not being monitored right now.\nReason: ${String(error)}\n\n` +
+        `health${where} is not being monitored right now.\nReason: ${describeError(error)}\n\n` +
         (viaAgent
           ? 'Check that watchcat-agent is running on that host, that the port is reachable, ' +
             'and that `hosts[].token` matches its WATCHCAT_AGENT_TOKEN.'

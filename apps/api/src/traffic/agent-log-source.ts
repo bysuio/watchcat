@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { AgentClient } from '../hosts/agent.client.js';
 import type { ResolvedHost } from '../hosts/host.types.js';
+import { describeError } from '../hosts/outage.js';
 
 /**
  * How many pages to pull from one host per tick while it is behind.
@@ -124,7 +125,7 @@ export class AgentLogSource {
     // write 720 identical lines and bury everything else.
     if (cursor?.failing) return;
     if (cursor) cursor.failing = true;
-    this.logger.error(`Could not read the access log on ${host.name}: ${String(error)}`);
+    this.logger.error(`Could not read the access log on ${host.name}: ${describeError(error)}`);
   }
 
   /** Drops cursors for hosts that are no longer configured. */

@@ -14,6 +14,7 @@ import { matchesAny } from '../docker/glob.js';
 import { AgentClient } from '../hosts/agent.client.js';
 import type { ResolvedHost } from '../hosts/host.types.js';
 import { HostsService } from '../hosts/hosts.service.js';
+import { describeError, OutageClock } from '../hosts/outage.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { formatBytes, formatUptime } from './format.js';
 import { bandFor, pollsToSustain, SustainTracker, type Band } from './thresholds.js';
@@ -44,6 +45,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
   private readonly previousCpu = new Map<string, CpuCounters>();
   private readonly sustain = new SustainTracker();
   private warnedAboutMissingDisks = false;
+  private readonly outages: OutageClock;
 
   constructor(
     private readonly config: WatchcatConfigService,
@@ -51,7 +53,9 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     private readonly alerts: AlertsService,
     private readonly hosts: HostsService,
     private readonly agents: AgentClient,
-  ) {}
+  ) {
+    this.outages = new OutageClock(config.alerts.unreachableAfterSeconds * 1_000);
+  }
 
   onModuleInit(): void {
     if (!this.config.system.enabled) {
@@ -125,11 +129,14 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     try {
       reading = await this.read(host);
     } catch (error) {
-      this.logger.error(`Resource read failed for ${host.name} (${host.endpoint}): ${error}`);
+      this.logger.error(
+        `Resource read failed for ${host.name} (${host.endpoint}): ${describeError(error)}`,
+      );
       await this.recordUnreachable(host, error);
       return;
     }
 
+    this.outages.recovered(host.name);
     await this.alerts.resolve(
       `system:${host.name}:unreachable`,
       `Reading resources from \`${host.name}\` again.`,
@@ -394,12 +401,16 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
     // report an average over minutes of unknown state as if it were the current reading.
     this.previousCpu.delete(host.name);
 
-    const status = { ok: false, error: String(error), checkedAt: new Date() };
+    const status = { ok: false, error: describeError(error), checkedAt: new Date() };
     await this.prisma.hostStatus.upsert({
       where: { host: host.name },
       create: { host: host.name, ...status },
       update: status,
     });
+
+    // The dashboard shows the failure at once; the page waits out `alerts.unreachableAfterSeconds`,
+    // because a drop that short recovers on its own and its alert would resolve in the same minute.
+    if (!this.outages.failed(host.name)) return;
 
     const viaAgent = host.transport.kind === 'agent';
     await this.alerts.raise({
@@ -410,7 +421,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       message:
         `watchcat could not read CPU, memory or disk from \`${host.endpoint}\`, so ` +
         `\`${host.name}\` is not being watched for resource pressure right now.\n` +
-        `Reason: ${String(error)}\n\n` +
+        `Reason: ${describeError(error)}\n\n` +
         (viaAgent
           ? 'Check that watchcat-agent is running on that host, that the port is reachable, ' +
             'and that `hosts[].token` matches its WATCHCAT_AGENT_TOKEN.'

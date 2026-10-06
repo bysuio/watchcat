@@ -49,6 +49,12 @@ export const alertsSchema = z
     cooldownMinutes: cooldownMinutesSchema,
     /** Send a follow-up when a failing check goes back to normal. */
     notifyRecovery: z.boolean().default(true),
+    /**
+     * How long a host must stay unreachable before it is paged. The path between two servers
+     * goes dark for 30–60 seconds now and then and comes back on its own; `0` pages the first
+     * failed poll.
+     */
+    unreachableAfterSeconds: z.number().int().min(0).default(90),
   })
   .prefault({});
 

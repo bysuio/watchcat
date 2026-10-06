@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AlertInput } from '../alerts/alert.types.js';
 import type { AlertsService } from '../alerts/alerts.service.js';
 import type { WatchcatConfigService } from '../config/config.service.js';
@@ -72,7 +72,7 @@ interface MetricRow {
   diskPercent: number | null;
 }
 
-function harness(overrides: Record<string, unknown> = {}) {
+function harness(overrides: Record<string, unknown> = {}, unreachableAfterSeconds = 0) {
   const metrics: MetricRow[] = [];
   const diskRows = new Map<string, Record<string, unknown>>();
   const statuses = new Map<string, StatusRow>();
@@ -134,6 +134,7 @@ function harness(overrides: Record<string, unknown> = {}) {
 
   const config = {
     sourcePath: '/etc/watchcat/watchcat.yml',
+    alerts: { unreachableAfterSeconds },
     system: {
       enabled: true,
       intervalSeconds: 60,
@@ -340,5 +341,71 @@ describe('SystemService when a host cannot be read', () => {
 
     expect(h.resolved).toContain('system:app-a:unreachable');
     expect(h.statuses.get('app-a')?.ok).toBe(true);
+  });
+
+  it('says what the network failure was wrapping', async () => {
+    const h = harness();
+    const cause = Object.assign(new Error('Connect Timeout Error'), {
+      code: 'UND_ERR_CONNECT_TIMEOUT',
+    });
+    h.snapshots.push(new TypeError('fetch failed', { cause }));
+
+    await h.service.poll();
+
+    expect(h.statuses.get('app-a')?.error).toMatch(/fetch failed.*UND_ERR_CONNECT_TIMEOUT/);
+    expect(h.raised[0]?.message).toMatch(/UND_ERR_CONNECT_TIMEOUT/);
+  });
+});
+
+describe('SystemService grace before paging an unreachable host', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not page a drop that recovers inside the grace', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-05T08:49:00Z'));
+    const h = harness({}, 90);
+    h.snapshots.push(new Error('timeout'), new Error('timeout'), snapshot());
+
+    await h.service.poll();
+    expect(h.statuses.get('app-a')?.ok).toBe(false); // the dashboard still says so at once
+    vi.setSystemTime(new Date('2026-10-05T08:50:00Z'));
+    await h.service.poll();
+    vi.setSystemTime(new Date('2026-10-05T08:51:00Z'));
+    await h.service.poll();
+
+    expect(h.raised.filter((a) => a.fingerprint === 'system:app-a:unreachable')).toEqual([]);
+  });
+
+  it('pages once the host has been failing for the whole grace', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-05T08:49:00Z'));
+    const h = harness({}, 90);
+    h.snapshots.push(new Error('timeout'), new Error('timeout'), new Error('timeout'));
+
+    await h.service.poll();
+    vi.setSystemTime(new Date('2026-10-05T08:50:00Z'));
+    await h.service.poll();
+    expect(h.raised).toEqual([]);
+    vi.setSystemTime(new Date('2026-10-05T08:51:00Z'));
+    await h.service.poll();
+
+    expect(h.raised.map((a) => a.fingerprint)).toEqual(['system:app-a:unreachable']);
+  });
+
+  it('starts the clock over after a recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-05T08:49:00Z'));
+    const h = harness({}, 90);
+    h.snapshots.push(new Error('timeout'), snapshot(), new Error('timeout'));
+
+    await h.service.poll();
+    vi.setSystemTime(new Date('2026-10-05T08:50:00Z'));
+    await h.service.poll();
+    vi.setSystemTime(new Date('2026-10-05T08:51:00Z'));
+    await h.service.poll();
+
+    expect(h.raised).toEqual([]);
   });
 });

@@ -95,6 +95,7 @@ a warning in the log.
 | `cooldownMinutes.critical` | `30` | Minimum gap before a still-firing **critical** is announced again. `0` announces once only. |
 | `cooldownMinutes.warning` | `4320` | Same, for **warnings** — every three days. |
 | `notifyRecovery` | `true` | Send a follow-up when something recovers |
+| `unreachableAfterSeconds` | `90` | How long a host must stay unreachable before it is paged. Shorter network drops pass without an alert. `0` pages the first failed poll. |
 
 `cooldownMinutes` also accepts a bare number, which applies to both severities:
 

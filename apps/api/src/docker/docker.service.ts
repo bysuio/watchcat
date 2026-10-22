@@ -2,6 +2,7 @@ import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@ne
 import Docker from 'dockerode';
 import { AlertsService } from '../alerts/alerts.service.js';
 import { WatchcatConfigService } from '../config/config.service.js';
+import { FailoverService } from '../failover/failover.service.js';
 import { AgentClient } from '../hosts/agent.client.js';
 import { describeError, OutageClock } from '../hosts/outage.js';
 import { targetKey, type ResolvedHost } from '../hosts/host.types.js';
@@ -67,6 +68,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     private readonly alerts: AlertsService,
     hostsService: HostsService,
     private readonly agents: AgentClient,
+    private readonly failover: FailoverService,
   ) {
     this.hosts = hostsService.hosts.map((resolved) => this.client(resolved));
     this.outages = new OutageClock(config.alerts.unreachableAfterSeconds * 1_000);
@@ -142,12 +144,17 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async pollHost(host: PolledHost): Promise<void> {
+    // Whether a container list came back. A failure after it (SQLite, say) says nothing about
+    // whether the host is reachable, and must not run failover's unreachable clock.
+    let observed = false;
     try {
       const observations = await this.observe(host);
+      observed = true;
 
       // The agent on this host was started with container reporting off. Returning early
       // matters: falling through would find nothing and page that every container disappeared.
       if (observations === null) {
+        this.failover.hostBlind(host.resolved.name);
         if (!this.quietHosts.has(host.resolved.name)) {
           this.quietHosts.add(host.resolved.name);
           this.logger.log(
@@ -171,7 +178,16 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
         await this.reconcile(observation);
       }
       await this.reconcileMissing(host.resolved, seen);
+      // `starting` passes `judge()` so a restart is not paged, but for failover it is not up yet:
+      // a container in a restart loop is `starting` between crashes, and counting that as
+      // healthy would restart the failover clock every time a poll caught it.
+      await this.failover.hostObserved(
+        host.resolved.name,
+        new Map(observations.map((o) => [o.name, o.ok && o.health !== 'starting'])),
+      );
     } catch (error) {
+      if (observed) this.failover.hostBlind(host.resolved.name);
+      else await this.failover.hostUnreachable(host.resolved.name);
       // A failed poll means we are blind, which is worse than any single unhealthy container.
       this.logger.error(
         `Docker poll failed for ${host.resolved.name} (${host.resolved.endpoint}): ` +
@@ -277,19 +293,21 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
       return null;
     }
 
-    return snapshot.containers.filter((facts) => this.isWatched(facts.name)).map((facts) => {
-      const startedAt = facts.startedAt ? new Date(facts.startedAt) : null;
-      return this.judge({
-        host,
-        name: facts.name,
-        containerId: facts.containerId,
-        image: facts.image,
-        state: facts.state,
-        health: facts.health,
-        startedAt: startedAt && !Number.isNaN(startedAt.getTime()) ? startedAt : null,
-        restartCount: facts.restartCount,
+    return snapshot.containers
+      .filter((facts) => this.isWatched(facts.name))
+      .map((facts) => {
+        const startedAt = facts.startedAt ? new Date(facts.startedAt) : null;
+        return this.judge({
+          host,
+          name: facts.name,
+          containerId: facts.containerId,
+          image: facts.image,
+          state: facts.state,
+          health: facts.health,
+          startedAt: startedAt && !Number.isNaN(startedAt.getTime()) ? startedAt : null,
+          restartCount: facts.restartCount,
+        });
       });
-    });
   }
 
   private async observeViaDocker(host: PolledHost): Promise<Observation[]> {

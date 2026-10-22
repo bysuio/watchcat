@@ -97,4 +97,7 @@ export class WatchcatConfigService {
   get traffic() {
     return this.config.traffic;
   }
+  get failover() {
+    return this.config.failover;
+  }
 }

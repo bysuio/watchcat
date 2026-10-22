@@ -5,10 +5,11 @@ import { postJson } from './http.js';
 
 export const DISCORD_API = 'https://discord.com/api/v10';
 
-/** Discord's component numbers: an action row holds buttons; style 2 is grey, 4 is red. */
+/** Discord's component numbers: an action row holds buttons; style 2 is grey, 3 green, 4 red. */
 const ACTION_ROW = 1;
 const BUTTON = 2;
 const SECONDARY = 2;
+const SUCCESS = 3;
 const DANGER = 4;
 
 interface Button {
@@ -35,6 +36,21 @@ export function alertButtons(notification: Notification) {
       style: DANGER,
       label: 'Forget',
       custom_id: encodeAction({ kind: 'forget', alertId }),
+    });
+  }
+  if (notification.failover === 'switch') {
+    buttons.push({
+      type: BUTTON,
+      style: DANGER,
+      label: 'Switch to DR',
+      custom_id: encodeAction({ kind: 'switch', alertId }),
+    });
+  } else if (notification.failover === 'failBack') {
+    buttons.push({
+      type: BUTTON,
+      style: SUCCESS,
+      label: 'Fail back',
+      custom_id: encodeAction({ kind: 'failBack', alertId }),
     });
   }
   return [{ type: ACTION_ROW, components: buttons }];

@@ -10,6 +10,7 @@ import { DISCORD_API } from '../alerts/notifiers/discord-bot.notifier.js';
 import { postJson } from '../alerts/notifiers/http.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { DockerService } from '../docker/docker.service.js';
+import { FailoverService } from '../failover/failover.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { decodeAction, type AlertAction } from './actions.js';
 import { DiscordGateway, type GatewaySocket } from './gateway.js';
@@ -51,6 +52,7 @@ export class DiscordInteractionsService implements OnModuleInit, OnModuleDestroy
     private readonly prisma: PrismaService,
     private readonly alerts: AlertsService,
     private readonly docker: DockerService,
+    private readonly failover: FailoverService,
   ) {}
 
   onModuleInit(): void {
@@ -111,7 +113,25 @@ export class DiscordInteractionsService implements OnModuleInit, OnModuleDestroy
     const action = decodeAction(interaction.data?.custom_id ?? '');
     if (!action) return 'This button is not one watchcat knows. Nothing was changed.';
 
-    return action.kind === 'mute' ? this.mute(action) : this.forget(action);
+    if (action.kind === 'mute') return this.mute(action);
+    if (action.kind === 'forget') return this.forget(action);
+    return this.moveRecord(action.kind, action.alertId);
+  }
+
+  /** Both failover buttons. The alert is re-read: a press on a stale one must not move DNS. */
+  private async moveRecord(kind: 'switch' | 'failBack', alertId: number): Promise<string> {
+    const alert = await this.prisma.alert.findUnique({ where: { id: alertId } });
+    if (!alert) return 'That alert no longer exists. Nothing was changed.';
+    const expected = kind === 'switch' ? 'suggested' : 'dr';
+    if (alert.kind !== 'failover' || alert.state !== expected) {
+      return 'This button does not belong to that alert. Nothing was changed.';
+    }
+    if (alert.resolvedAt !== null) {
+      return `**${alert.title}** is already resolved. Nothing was changed.`;
+    }
+    return kind === 'switch'
+      ? this.failover.switchToDr(alert.targetKey)
+      : this.failover.failBack(alert.targetKey);
   }
 
   private async mute(action: Extract<AlertAction, { kind: 'mute' }>): Promise<string> {
@@ -121,7 +141,7 @@ export class DiscordInteractionsService implements OnModuleInit, OnModuleDestroy
     return `Muted **${alert.title}** until <t:${until}:f>. The check keeps running.`;
   }
 
-  private async forget(action: Extract<AlertAction, { kind: 'forget' }>): Promise<string> {
+  private async forget(action: { alertId: number }): Promise<string> {
     const alert = await this.prisma.alert.findUnique({ where: { id: action.alertId } });
     if (!alert) return 'That alert no longer exists. Nothing was changed.';
     if (alert.kind !== 'container' || alert.state !== 'missing') {

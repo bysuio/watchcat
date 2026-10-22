@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertsService } from '../alerts/alerts.service.js';
 import type { WatchcatConfigService } from '../config/config.service.js';
 import type { DockerService } from '../docker/docker.service.js';
+import type { FailoverService } from '../failover/failover.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { DiscordInteractionsService } from './discord-interactions.service.js';
 
@@ -40,9 +41,12 @@ function harness(stored: StoredAlert[] = []) {
   const alerts = { mute } as unknown as AlertsService;
   const forgetTarget = vi.fn(async (_key: string) => true);
   const docker = { forgetTarget } as unknown as DockerService;
+  const switchToDr = vi.fn(async (record: string) => `switched ${record}`);
+  const failBack = vi.fn(async (record: string) => `failed back ${record}`);
+  const failover = { switchToDr, failBack } as unknown as FailoverService;
 
-  const service = new DiscordInteractionsService(config, prisma, alerts, docker);
-  return { service, mute, forgetTarget };
+  const service = new DiscordInteractionsService(config, prisma, alerts, docker, failover);
+  return { service, mute, forgetTarget, switchToDr, failBack };
 }
 
 function press(customId: string, userId = OWNER) {
@@ -156,6 +160,39 @@ describe('DiscordInteractionsService', () => {
     expect(replies[0].body.data.content).toBe(
       'This alert is already resolved — there is nothing to mute.',
     );
+  });
+
+  it('moves the record only from the failover alert the button belongs to', async () => {
+    const failover = (id: number, state: string, resolvedAt: Date | null = null) => ({
+      id,
+      kind: 'failover',
+      state,
+      targetKey: 'blog.example.net',
+      title: 'blog',
+      resolvedAt,
+    });
+    const { service, switchToDr, failBack } = harness([
+      failover(50, 'suggested'),
+      failover(51, 'dr'),
+      failover(52, 'suggested', new Date()),
+    ]);
+    await service.handle(press('switch:50'));
+    await service.handle(press('failBack:51'));
+    // Crossed over: the Fail back id on a suggestion, and a switch on the DR alert.
+    await service.handle(press('failBack:50'));
+    await service.handle(press('switch:51'));
+    await service.handle(press('switch:52'));
+
+    expect(switchToDr).toHaveBeenCalledTimes(1);
+    expect(switchToDr).toHaveBeenCalledWith('blog.example.net');
+    expect(failBack).toHaveBeenCalledTimes(1);
+    expect(replies.map((r) => r.body.data.content)).toEqual([
+      'switched blog.example.net',
+      'failed back blog.example.net',
+      expect.stringMatching(/does not belong/),
+      expect.stringMatching(/does not belong/),
+      expect.stringMatching(/already resolved/),
+    ]);
   });
 
   it('answers a button it did not make without acting', async () => {

@@ -1,4 +1,4 @@
-export type AlertKind = 'ssl' | 'container' | 'traffic' | 'system';
+export type AlertKind = 'ssl' | 'container' | 'traffic' | 'system' | 'failover';
 export type AlertSeverity = 'critical' | 'warning' | 'info';
 
 export interface AlertInput {
@@ -28,6 +28,8 @@ export interface Notification {
   alertId?: number;
   /** A container that has disappeared, which can be forgotten instead of only muted. */
   forgettable?: boolean;
+  /** A failover alert's own button: switch the record to DR, or point it back. */
+  failover?: 'switch' | 'failBack';
 }
 
 export interface Notifier {

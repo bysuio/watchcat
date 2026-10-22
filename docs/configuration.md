@@ -411,6 +411,93 @@ Traffic is aggregated into one-minute buckets in memory and written every 15 sec
 the minute still filling — the dashboard is live, not a minute behind. Alert rules are evaluated
 once per bucket, after that minute is over.
 
+## `failover`
+
+Moves a DNS record in Route53 to a standby (DR) server when a container behind it stays down.
+Off by default. Why it works this way: [0006](decisions/0006-dns-failover.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `off` | `suggest` posts a **Switch to DR** button and waits; `auto` switches and says so |
+| `downForSeconds` | `180` | How long a container must stay down before anything happens |
+| `unreachableForSeconds` | — | When set, how long a host must give no container list before every record on it with a `drHost` moves. Unset: an unreachable host never moves anything |
+| `ttl` | `60` | TTL written with every change |
+| `route53` | — | `hostedZoneId`, `accessKeyId`, `secretAccessKey`. Required unless `mode` is off |
+| `targets` | `[]` | One entry per DNS name |
+
+```yaml
+failover:
+  mode: suggest
+  route53:
+    hostedZoneId: Z0123456789ABCDEFGHIJ
+    accessKeyId: ${WATCHCAT_AWS_ACCESS_KEY_ID}
+    secretAccessKey: ${WATCHCAT_AWS_SECRET_ACCESS_KEY}
+  targets:
+    - record: blog.example.com
+      host: app-a                  # a `hosts[].name`
+      containers: [blog, blog-db]  # any of them down counts
+      primary: 203.0.113.10
+      dr: 198.51.100.20
+      drHost: dr-1                 # optional: a `hosts[].name` for the DR server
+      # drContainers: [blog, blog-db]   # default: the same names as `containers`
+```
+
+What counts as down, and what does not:
+
+- **Counts:** in a poll the agent answered, a listed container is not running, is unhealthy, is
+  still `starting`, or is gone. It has to stay that way for `downForSeconds` without a break.
+  `starting` counts because a container in a restart loop sits there between crashes; a normal
+  deploy leaves it within its `start_period`, well inside the window.
+- **Counts only with `unreachableForSeconds`:** the host gives no container list at all — the
+  agent does not answer (its nginx included, when the agent is reached through it), or its Docker
+  daemon does not. Without the key the container clock just starts over: watchcat watches from
+  one place, so that might as well be the path between the two. With it, a second clock runs, and
+  every record on the host that has a `drHost` moves once it has run that long without one answer.
+  DR answering healthy is what rules out watchcat's own side being cut off; a record without
+  `drHost` never moves on silence. Keep it well above the drops a flaky link makes (0005 saw up to
+  a minute); `300` is a fair start.
+- **Never automatic:** switching back. The DR alert carries **Fail back**, which works only while
+  the latest poll shows every listed container healthy. Until then the record stays on DR.
+
+**With `drHost`**, DR has to be fit before anything moves: its latest poll must have answered
+with every one of `drContainers` up. If DR cannot be reached, or the same container is down
+there too, the record stays put and a critical alert says so — both servers are broken, and
+moving users between them would only hide the second outage. It switches on the first poll that
+shows DR healthy. Without `drHost` there is no such check. DR runs a watchcat-agent like any
+other host, so it is also on the dashboard and alerted on in its own right.
+
+The listed containers must be watched by `docker.include`/`exclude`, or they always look missing;
+the log says so at start. So does a `host` that is not in `hosts`.
+
+Without `alerts.discordBot` there are no buttons: `suggest` only tells you, and failing back
+means editing the record in the Route53 console.
+
+### Before turning it on
+
+1. **Lower the record's TTL to 60 by hand now.** Resolvers keep the current TTL until it
+   expires, so a 1-day TTL would hold the old address for a day after a switch.
+2. **Make an IAM user that can change only this zone**, and put its keys in `.env`:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": ["route53:ListResourceRecordSets", "route53:ChangeResourceRecordSets"],
+       "Resource": "arn:aws:route53:::hostedzone/Z0123456789ABCDEFGHIJ"
+     }]
+   }
+   ```
+
+3. **DR must answer for the name** — the app running, and a certificate valid for it.
+4. Run `suggest` for a while first. Every suggestion is a switch `auto` would have made.
+
+A name covered only by a wildcard record (`*.example.com`) works too: the first switch creates a
+record for that one name, which overrides the wildcard, and failing back leaves it pointing at
+`primary`.
+
+The API calls cost nothing; Route53 bills the hosted zone and queries, which you already pay.
+
 ## Storage
 
 SQLite, in the `watchcat-data` volume. Retention is enforced every six hours: traffic buckets

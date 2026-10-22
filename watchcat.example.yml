@@ -170,3 +170,23 @@ traffic:
 
     - name: admin
       pathPrefix: ['/admin', '/internal']
+
+# ---------------------------------------------------------------------------
+# DNS failover to a standby server
+# ---------------------------------------------------------------------------
+# Off unless set. Read docs/configuration.md#failover before turning it on: lower the record's
+# TTL first, and give it an IAM key that can change this one zone only.
+# failover:
+#   mode: suggest          # suggest = a "Switch to DR" button; auto = switch, then tell you
+#   downForSeconds: 180    # a container the agent reports down, without a break, this long
+#   unreachableForSeconds: 300   # optional: the host silent this long moves its drHost records
+#   route53:
+#     hostedZoneId: Z0123456789ABCDEFGHIJ
+#     accessKeyId: ${WATCHCAT_AWS_ACCESS_KEY_ID}
+#     secretAccessKey: ${WATCHCAT_AWS_SECRET_ACCESS_KEY}
+#   targets:
+#     - record: shop.example.com
+#       host: app-a
+#       containers: [shop-web, shop-db]
+#       primary: 203.0.113.10
+#       dr: 198.51.100.20

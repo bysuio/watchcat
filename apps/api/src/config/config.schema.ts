@@ -131,7 +131,10 @@ const hostEntry = z
     /** A Docker daemon: `unix://` for a mounted socket, `tcp://` or `https://` for a remote one. */
     url: z
       .string()
-      .regex(/^(unix|tcp|http|https):\/\/.+/, 'must start with unix://, tcp://, http:// or https://')
+      .regex(
+        /^(unix|tcp|http|https):\/\/.+/,
+        'must start with unix://, tcp://, http:// or https://',
+      )
       .optional(),
   })
   .refine((host) => !(host.agentUrl && host.url), {
@@ -267,6 +270,68 @@ export const systemSchema = z
   })
   .prefault({});
 
+const failoverTarget = z.object({
+  /** The DNS name to move, e.g. `blog.example.net`. One A record. */
+  record: z.string().regex(/^[A-Za-z0-9.-]+$/, 'a plain DNS name, no scheme or path'),
+  /** The `hosts[].name` the containers below run on. */
+  host: hostName,
+  /** The record moves when any of these has been down for `downForSeconds`. */
+  containers: z.array(z.string().min(1)).min(1),
+  /** Where the record points normally, and where it points during a failover. */
+  primary: z.ipv4(),
+  dr: z.ipv4(),
+  /**
+   * The `hosts[].name` of the DR server. When set, a switch happens only while the latest poll
+   * of it showed `drContainers` healthy; a DR that is down or unreachable gets an alert instead.
+   */
+  drHost: hostName.optional(),
+  /** The containers DR needs up to serve the record. Default: the same names as `containers`. */
+  drContainers: z.array(z.string().min(1)).min(1).optional(),
+});
+
+/**
+ * Moving a DNS record to a standby server when a container on the main one goes down
+ * (docs/decisions/0006-dns-failover.md).
+ *
+ * A container the agent *reports* as down counts after `downForSeconds`. A host watchcat cannot
+ * reach counts only with `unreachableForSeconds`, and only while DR answers: the path between
+ * watchcat and the host drops on its own (0005), and DR answering is what says the fault is not
+ * on watchcat's side. Switching back is always a person's call, from the Discord button.
+ */
+export const failoverSchema = z
+  .object({
+    /** `suggest` posts a "Switch to DR" button and waits; `auto` switches and says so. */
+    mode: z.enum(['off', 'suggest', 'auto']).default('off'),
+    downForSeconds: z.number().int().min(30).default(180),
+    /**
+     * When set, a host that gives no container list for this long moves every record on it —
+     * but only records with a `drHost`, and only while DR answers healthy. Unset: an unreachable
+     * host never moves anything. Keep it well above the drops a flaky link makes (0005).
+     */
+    unreachableForSeconds: z.number().int().min(60).optional(),
+    /** TTL written with every change. Lower the record's TTL by hand beforehand too. */
+    ttl: z.number().int().min(30).default(60),
+    route53: z
+      .object({
+        hostedZoneId: z.string().min(1),
+        accessKeyId: z.string().min(1),
+        secretAccessKey: z.string().min(1),
+      })
+      .optional(),
+    targets: z
+      .array(failoverTarget)
+      .default([])
+      .refine(
+        (targets) => new Set(targets.map((t) => t.record.toLowerCase())).size === targets.length,
+        { message: 'each record may appear once' },
+      ),
+  })
+  .refine((failover) => failover.mode === 'off' || failover.route53 !== undefined, {
+    message: '`route53` is required unless `mode` is off',
+    path: ['route53'],
+  })
+  .prefault({});
+
 export const watchcatConfigSchema = z.object({
   hosts: hostsSchema,
   alerts: alertsSchema,
@@ -274,6 +339,7 @@ export const watchcatConfigSchema = z.object({
   docker: dockerSchema,
   system: systemSchema,
   traffic: trafficSchema,
+  failover: failoverSchema,
 });
 
 export type WatchcatConfig = z.infer<typeof watchcatConfigSchema>;
@@ -283,3 +349,5 @@ export type HostEntryConfig = WatchcatConfig['hosts'][number];
 export type SystemConfig = WatchcatConfig['system'];
 export type CooldownConfig = WatchcatConfig['alerts']['cooldownMinutes'];
 export type TrafficTargetConfig = WatchcatConfig['traffic']['targets'][number];
+export type FailoverConfig = WatchcatConfig['failover'];
+export type FailoverTargetConfig = FailoverConfig['targets'][number];

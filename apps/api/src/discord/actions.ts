@@ -7,7 +7,8 @@
  * read from the database at press time, not trusted from the button.
  */
 export type AlertAction =
-  { kind: 'mute'; alertId: number; minutes: number } | { kind: 'forget'; alertId: number };
+  | { kind: 'mute'; alertId: number; minutes: number }
+  | { kind: 'forget' | 'switch' | 'failBack'; alertId: number };
 
 /** The mute buttons offered on every alert, as minutes. A week stays in the dashboard. */
 export const MUTE_CHOICES = [
@@ -19,14 +20,16 @@ export const MUTE_CHOICES = [
 export function encodeAction(action: AlertAction): string {
   return action.kind === 'mute'
     ? `mute:${action.alertId}:${action.minutes}`
-    : `forget:${action.alertId}`;
+    : `${action.kind}:${action.alertId}`;
 }
 
 /** Null for anything watchcat did not write — an old message, or a button from another bot. */
 export function decodeAction(customId: string): AlertAction | null {
   const mute = /^mute:(\d+):(\d+)$/.exec(customId);
   if (mute) return { kind: 'mute', alertId: Number(mute[1]), minutes: Number(mute[2]) };
-  const forget = /^forget:(\d+)$/.exec(customId);
-  if (forget) return { kind: 'forget', alertId: Number(forget[1]) };
+  const other = /^(forget|switch|failBack):(\d+)$/.exec(customId);
+  if (other) {
+    return { kind: other[1] as 'forget' | 'switch' | 'failBack', alertId: Number(other[2]) };
+  }
   return null;
 }

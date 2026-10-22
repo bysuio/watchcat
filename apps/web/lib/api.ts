@@ -50,7 +50,7 @@ export interface Overview {
 
 export interface Alert {
   id: number;
-  kind: 'ssl' | 'container' | 'traffic' | 'system';
+  kind: 'ssl' | 'container' | 'traffic' | 'system' | 'failover';
   targetKey: string;
   severity: 'critical' | 'warning' | 'info';
   title: string;

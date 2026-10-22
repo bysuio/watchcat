@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AlertInput } from '../alerts/alert.types.js';
 import type { AlertsService } from '../alerts/alerts.service.js';
 import type { WatchcatConfigService } from '../config/config.service.js';
+import type { FailoverService } from '../failover/failover.service.js';
 import type { AgentClient } from '../hosts/agent.client.js';
 import type { ResolvedHost } from '../hosts/host.types.js';
 import type { HostsService } from '../hosts/hosts.service.js';
@@ -45,6 +46,11 @@ function hostsOf(...hosts: ResolvedHost[]): HostsService {
 }
 
 const noAgents = { snapshot: vi.fn() } as unknown as AgentClient;
+const noFailover = {
+  hostObserved: vi.fn(async () => undefined),
+  hostBlind: vi.fn(),
+  hostUnreachable: vi.fn(async () => undefined),
+} as unknown as FailoverService;
 
 interface DockerOptions {
   enabled: boolean;
@@ -71,7 +77,14 @@ function makeService(docker: DockerOptions, hosts: ResolvedHost[], stored: Row[]
     docker: { socketPath: '/var/run/docker.sock', ...docker },
   } as unknown as WatchcatConfigService;
 
-  const service = new DockerService(config, prisma, alerts, hostsOf(...hosts), noAgents);
+  const service = new DockerService(
+    config,
+    prisma,
+    alerts,
+    hostsOf(...hosts),
+    noAgents,
+    noFailover,
+  );
   const prune = () =>
     (service as unknown as { pruneRemovedContainers(): Promise<void> }).pruneRemovedContainers();
 
@@ -178,6 +191,7 @@ describe('DockerService.forgetMissingBefore', () => {
       { resolve } as unknown as AlertsService,
       hostsOf(dockerHost('app-1', 'tcp://10.0.0.1:2375')),
       noAgents,
+      noFailover,
     );
 
     const count = await service.forgetMissingBefore(cutoff);
@@ -307,8 +321,12 @@ describe('DockerService.poll with several hosts', () => {
       config,
       prisma,
       alerts,
-      hostsOf(dockerHost('app-1', 'tcp://10.0.0.11:2375'), dockerHost('app-2', 'tcp://10.0.0.12:2375')),
+      hostsOf(
+        dockerHost('app-1', 'tcp://10.0.0.11:2375'),
+        dockerHost('app-2', 'tcp://10.0.0.12:2375'),
+      ),
       noAgents,
+      noFailover,
     );
     const hosts = (service as unknown as { hosts: { docker: unknown }[] }).hosts;
     hosts[0].docker = {
@@ -403,6 +421,7 @@ describe('DockerService.poll over a watchcat agent', () => {
         harness.alerts,
         hostsOf(agentHost('app-a', 'http://10.0.0.11:9797')),
         agents,
+        noFailover,
       ),
     };
   }
@@ -427,6 +446,57 @@ describe('DockerService.poll over a watchcat agent', () => {
 
     expect(raised.map((a) => a.fingerprint)).toContain('container:app-a/worker:unhealthy');
     expect(raised.find((a) => a.targetKey === 'app-a/worker')?.severity).toBe('critical');
+  });
+
+  it('tells failover what the agent saw, and that it saw nothing when it was unreachable', async () => {
+    const hostObserved = vi.mocked(noFailover.hostObserved);
+    const hostBlind = vi.mocked(noFailover.hostBlind);
+    const hostUnreachable = vi.mocked(noFailover.hostUnreachable);
+    hostObserved.mockClear();
+    hostBlind.mockClear();
+    hostUnreachable.mockClear();
+
+    await serviceWith(snapshot()).service.poll();
+    expect(hostObserved).toHaveBeenCalledWith(
+      'app-a',
+      new Map([
+        ['web', true],
+        ['worker', false],
+      ]),
+    );
+    expect(hostBlind).not.toHaveBeenCalled();
+
+    await serviceWith(new Error('ECONNREFUSED')).service.poll();
+    expect(hostUnreachable).toHaveBeenCalledWith('app-a');
+    expect(hostBlind).not.toHaveBeenCalled();
+    expect(hostObserved).toHaveBeenCalledTimes(1);
+
+    // The agent answered and watchcat's own SQLite failed after: the host is not unreachable.
+    hostUnreachable.mockClear();
+    const brokenStore = pollHarness();
+    vi.mocked(brokenStore.prisma.containerStatus.upsert).mockRejectedValue(
+      new Error('SQLITE_BUSY'),
+    );
+    await serviceWith(snapshot(), brokenStore).service.poll();
+    expect(hostBlind).toHaveBeenCalledWith('app-a');
+    expect(hostUnreachable).not.toHaveBeenCalled();
+  });
+
+  it('does not count a container that is still starting as healthy for failover', async () => {
+    const hostObserved = vi.mocked(noFailover.hostObserved);
+    hostObserved.mockClear();
+    const base = snapshot().containers ?? [];
+    const starting = snapshot({
+      containers: [{ ...base[0], health: 'starting' }],
+    });
+
+    const { service, raised } = serviceWith(starting);
+    await service.poll();
+    await service.poll();
+
+    expect(hostObserved).toHaveBeenLastCalledWith('app-a', new Map([['web', false]]));
+    // ...while the container alert still treats it as fine.
+    expect(raised).toEqual([]);
   });
 
   it('raises the daemon alert when the agent cannot be reached', async () => {

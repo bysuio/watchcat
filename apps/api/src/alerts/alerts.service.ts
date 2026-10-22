@@ -28,6 +28,14 @@ export function isMuted(alert: { mutedUntil: Date | null }, now = Date.now()): b
   return alert.mutedUntil !== null && alert.mutedUntil.getTime() > now;
 }
 
+/** Which failover button an alert carries: suggest mode asks to switch, DR asks to come back. */
+function failoverButton(alert: Alert): Notification['failover'] {
+  if (alert.kind !== 'failover') return undefined;
+  if (alert.state === 'suggested') return 'switch';
+  if (alert.state === 'dr') return 'failBack';
+  return undefined;
+}
+
 @Injectable()
 export class AlertsService {
   private readonly logger = new Logger(AlertsService.name);
@@ -259,6 +267,7 @@ export class AlertsService {
       at: alert.createdAt,
       alertId: alert.id,
       forgettable: alert.kind === 'container' && alert.state === 'missing',
+      failover: failoverButton(alert),
     });
 
     if (delivered) {

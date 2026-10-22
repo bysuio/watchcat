@@ -35,6 +35,12 @@ alerts:
     webhookUrl: ${SLACK_WEBHOOK_URL}
   discord:
     webhookUrl: ${DISCORD_WEBHOOK_URL}
+  # Or a bot instead of the webhook, which adds Mute / Forget buttons to each alert. Ids are
+  # quoted strings. See docs/configuration.md#discord-buttons.
+  # discordBot:
+  #   token: ${DISCORD_BOT_TOKEN}
+  #   channelId: '1300000000000000000'
+  #   allowedUserIds: ['1200000000000000000']
   # A condition that keeps firing is re-announced at most this often. 0 = announce once only.
   # A bare number applies to both severities. Warnings repeat every 3 days by default: a disk at
   # 81% will still be at 81% in half an hour, and repeating that is what gets a channel muted.

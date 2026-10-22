@@ -92,6 +92,9 @@ a warning in the log.
 |---|---|---|
 | `slack.webhookUrl` | — | Slack Incoming Webhook URL |
 | `discord.webhookUrl` | — | Discord channel webhook URL |
+| `discordBot.token` | — | Bot token, in place of `discord.webhookUrl`. Alerts then carry **Mute** and **Forget** buttons — see [Discord buttons](#discord-buttons). |
+| `discordBot.channelId` | — | Channel the bot posts to, as a **quoted** string |
+| `discordBot.allowedUserIds` | — | Users whose button presses act, as quoted strings. Required. |
 | `cooldownMinutes.critical` | `30` | Minimum gap before a still-firing **critical** is announced again. `0` announces once only. |
 | `cooldownMinutes.warning` | `4320` | Same, for **warnings** — every three days. |
 | `notifyRecovery` | `true` | Send a follow-up when something recovers |
@@ -159,6 +162,41 @@ incident is already known, so deleting it would only bring the alert, and the no
 straight back on the next poll. Fix the cause, or **Forget** a container you removed on
 purpose, and it resolves itself. Resolved alerts older than 90 days are pruned automatically,
 and so is a container that has been missing for 90 days — its alert resolves with it.
+
+
+### Discord buttons
+
+With `discordBot` instead of `discord`, every alert arrives with **Mute 1h / 8h / 24h**, and a
+container that has disappeared also gets **Forget**. They do what the same buttons in the
+dashboard do. Recovery notices carry none, since there is nothing left to act on.
+
+The bot keeps one outgoing connection to Discord and button presses arrive over it, so watchcat
+still opens no port and the dashboard can stay on loopback. Only the users in `allowedUserIds`
+can act; anyone else who presses gets a reply only they can see, and nothing changes.
+
+Setting it up:
+
+1. <https://discord.com/developers/applications> → **New Application** → **Bot** →
+   **Reset Token**, and put the token in the server's `.env` as `DISCORD_BOT_TOKEN`.
+   No privileged intents are needed; leave them all off.
+2. **OAuth2** → **URL Generator**: scope `bot`, permissions **Send Messages**, **Embed Links**,
+   **View Channel**. Open the URL and add the bot to your server.
+3. Discord settings → **Advanced** → **Developer Mode** on. Then right-click the channel →
+   **Copy Channel ID**, and your own name → **Copy User ID**.
+4. In `watchcat.yml`, replace `discord:` with:
+
+   ```yaml
+   alerts:
+     discordBot:
+       token: ${DISCORD_BOT_TOKEN}
+       channelId: '1300000000000000000'      # quoted: a bare number loses its last digits
+       allowedUserIds: ['1200000000000000000']
+   ```
+
+   `discord` and `discordBot` together are refused, because every alert would be posted twice.
+
+On start the log says `Connected to Discord as <bot name>.`. If the token is wrong it says the
+token was rejected and stops reconnecting; fix it and restart.
 
 ## `ssl`
 

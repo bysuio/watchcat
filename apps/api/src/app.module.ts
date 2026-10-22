@@ -3,6 +3,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { AlertsModule } from './alerts/alerts.module.js';
 import { AppController } from './app.controller.js';
 import { WatchcatConfigModule } from './config/config.module.js';
+import { DiscordModule } from './discord/discord.module.js';
 import { DockerModule } from './docker/docker.module.js';
 import { HostsModule } from './hosts/hosts.module.js';
 import { MaintenanceModule } from './maintenance/maintenance.module.js';
@@ -23,6 +24,7 @@ import { TrafficModule } from './traffic/traffic.module.js';
     SystemModule,
     TrafficModule,
     MaintenanceModule,
+    DiscordModule,
   ],
   controllers: [AppController],
 })

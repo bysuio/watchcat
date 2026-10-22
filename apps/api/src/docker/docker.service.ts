@@ -491,6 +491,20 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     return stale.length;
   }
 
+  /**
+   * `forget()` by the alert's target key (`host/name`, or a bare name on the implicit host).
+   * False when no configured host owns that key.
+   */
+  async forgetTarget(key: string): Promise<boolean> {
+    for (const { resolved } of this.hosts) {
+      const prefix = resolved.implicit ? '' : `${resolved.name}/`;
+      if (!key.startsWith(prefix)) continue;
+      await this.forget(resolved.name, key.slice(prefix.length));
+      return true;
+    }
+    return false;
+  }
+
   /** Stops tracking a container, so a deliberate removal stops alerting. */
   async forget(hostName: string, name: string): Promise<void> {
     const host = this.hosts.find((h) => h.resolved.name === hostName)?.resolved;

@@ -4,7 +4,12 @@
  * Deliberately not a general retry helper: alert delivery should fail fast and loudly rather
  * than queue up, because a stale alert is worse than a missing one.
  */
-export async function postJson(url: string, body: unknown, timeoutMs = 8_000): Promise<void> {
+export async function postJson(
+  url: string,
+  body: unknown,
+  timeoutMs = 8_000,
+  headers: Record<string, string> = {},
+): Promise<void> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -15,7 +20,7 @@ export async function postJson(url: string, body: unknown, timeoutMs = 8_000): P
     try {
       const response = await fetch(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify(body),
         signal: controller.signal,
       });

@@ -21,6 +21,13 @@ export interface Notification {
   targetKey: string;
   kind: AlertKind;
   at: Date;
+  /**
+   * The stored alert this announces. Absent for recovery notices and the test message, which
+   * have nothing left to act on — a channel that can offer buttons offers them only when set.
+   */
+  alertId?: number;
+  /** A container that has disappeared, which can be forgotten instead of only muted. */
+  forgettable?: boolean;
 }
 
 export interface Notifier {

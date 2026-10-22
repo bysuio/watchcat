@@ -9,6 +9,7 @@ import type { Alert, Prisma } from '../generated/prisma/client.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { AlertInput, AlertSeverity, Notification, Notifier } from './alert.types.js';
+import { DiscordBotNotifier } from './notifiers/discord-bot.notifier.js';
 import { DiscordNotifier } from './notifiers/discord.notifier.js';
 import { SlackNotifier } from './notifiers/slack.notifier.js';
 
@@ -36,9 +37,12 @@ export class AlertsService {
     private readonly config: WatchcatConfigService,
     private readonly prisma: PrismaService,
   ) {
-    const { slack, discord } = config.alerts;
+    const { slack, discord, discordBot } = config.alerts;
     if (slack) this.notifiers.push(new SlackNotifier(slack.webhookUrl));
     if (discord) this.notifiers.push(new DiscordNotifier(discord.webhookUrl));
+    if (discordBot) {
+      this.notifiers.push(new DiscordBotNotifier(discordBot.token, discordBot.channelId));
+    }
 
     if (this.notifiers.length === 0) {
       this.logger.warn(
@@ -253,6 +257,8 @@ export class AlertsService {
       title: alert.title,
       message: alert.message,
       at: alert.createdAt,
+      alertId: alert.id,
+      forgettable: alert.kind === 'container' && alert.state === 'missing',
     });
 
     if (delivered) {

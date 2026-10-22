@@ -24,6 +24,32 @@ const sslTarget = z.preprocess(
 const webhook = z.object({ webhookUrl: z.url() });
 
 /**
+ * Discord ids are 64-bit numbers. Written bare in YAML they parse as a float and lose their last
+ * digits, which would point at some other channel or user — so only a quoted string is accepted.
+ */
+const snowflake = z
+  .string({ error: 'must be a quoted string — a bare number loses its last digits' })
+  .regex(/^\d{17,20}$/, 'must be a Discord id (17–20 digits)');
+
+/**
+ * A Discord bot in place of the webhook. It posts the same alerts, with buttons that mute the
+ * alert or forget a container that has disappeared.
+ *
+ * The bot keeps an outgoing connection to Discord and receives button presses over it, so
+ * watchcat opens no port for this.
+ */
+const discordBot = z.object({
+  token: z.string().min(1),
+  channelId: snowflake,
+  /**
+   * Who may press the buttons. Anyone in the channel can see them; only these users act.
+   * Required, because an empty list would mean either "nobody" or "everybody", and both are a
+   * surprise for someone.
+   */
+  allowedUserIds: z.array(snowflake).min(1),
+});
+
+/**
  * Minimum gap between two notifications for the same fingerprint, per severity. 0 = announce
  * once and never repeat. A bare number is still accepted and applies to both.
  *
@@ -46,6 +72,7 @@ export const alertsSchema = z
   .object({
     slack: webhook.optional(),
     discord: webhook.optional(),
+    discordBot: discordBot.optional(),
     cooldownMinutes: cooldownMinutesSchema,
     /** Send a follow-up when a failing check goes back to normal. */
     notifyRecovery: z.boolean().default(true),
@@ -55,6 +82,11 @@ export const alertsSchema = z
      * failed poll.
      */
     unreachableAfterSeconds: z.number().int().min(0).default(90),
+  })
+  // Both would post every alert to Discord twice, and only one of the two copies has buttons.
+  .refine((alerts) => !(alerts.discord && alerts.discordBot), {
+    message: 'set `discord` (a webhook) or `discordBot`, not both',
+    path: ['discordBot'],
   })
   .prefault({});
 

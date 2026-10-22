@@ -463,3 +463,28 @@ describe('AlertsService.dismiss / clearResolved', () => {
     expect(rows.map((row) => row.fingerprint)).toEqual([input.fingerprint]);
   });
 });
+
+describe('AlertsService delivery, for channels that offer buttons', () => {
+  it('names the stored alert, and marks a disappeared container as forgettable', async () => {
+    const { service, sent } = makeService();
+
+    await service.raise(input);
+    await service.raise({
+      kind: 'container',
+      targetKey: 'TK/shop-api',
+      severity: 'critical',
+      title: 'Container TK/shop-api has disappeared',
+      message: 'gone',
+      fingerprint: 'container:TK/shop-api:missing',
+      state: 'missing',
+    });
+    await service.resolve(input.fingerprint);
+
+    expect(sent.map((n) => [n.alertId, n.forgettable])).toEqual([
+      [1, false],
+      [2, true],
+      // A recovery notice has nothing left to act on.
+      [undefined, undefined],
+    ]);
+  });
+});

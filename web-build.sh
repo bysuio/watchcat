@@ -137,7 +137,7 @@ if [ ! -f .env ]; then
   echo "WARNING: no .env on the server — alerts will not be sent. cp .env.example .env and set DISCORD_WEBHOOK_URL." >&2
 fi
 # No --build: the images were just loaded. --force-recreate because compose compares the image
-# *name*, not its id — a container already running under `watchcat-web` is left alone even after
+# *name*, not its id — a container already running under 'watchcat-web' is left alone even after
 # that tag has moved to a freshly loaded image, which silently keeps the old dashboard serving.
 \$DOCKER compose up -d --force-recreate
 \$DOCKER image prune -f >/dev/null

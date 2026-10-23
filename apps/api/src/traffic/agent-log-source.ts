@@ -14,8 +14,8 @@ const MAX_PAGES_PER_TICK = 8;
 
 export interface AgentLogSourceDeps {
   agents: AgentClient;
-  /** Called once per complete log line, in file order. */
-  onLine: (line: string) => void;
+  /** Called once per complete log line, in file order, with the name of the host it came from. */
+  onLine: (line: string, host: string) => void;
   pollMs?: number;
 }
 
@@ -87,9 +87,7 @@ export class AgentLogSource {
       const accessLog = snapshot.agent.accessLog;
       if (accessLog === null) return;
       cursor.offset = accessLog.size;
-      this.logger.log(
-        `Following ${accessLog.path} on ${host.name} from byte ${accessLog.size}.`,
-      );
+      this.logger.log(`Following ${accessLog.path} on ${host.name} from byte ${accessLog.size}.`);
     }
 
     for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
@@ -106,7 +104,7 @@ export class AgentLogSource {
         );
       }
 
-      for (const line of chunk.lines) this.deps.onLine(line);
+      for (const line of chunk.lines) this.deps.onLine(line, host.name);
       cursor.offset = chunk.nextOffset;
 
       if (cursor.failing) {

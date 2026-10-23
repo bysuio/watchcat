@@ -1,15 +1,17 @@
 'use client';
 
-import { Cpu, HardDrive, MemoryStick, RefreshCw, Server } from 'lucide-react';
+import { Cpu, HardDrive, MemoryStick, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, XAxis, YAxis } from 'recharts';
 import { type HostMetric, type HostStatus, post, usePoll } from '@/lib/api';
+import { type HostRole, orderHosts } from '@/lib/hosts';
 import { type DateRange, formatRange, historyQuery, spansDays } from '@/lib/range';
 import { formatBytes, formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
 import { CollapsibleCard, Empty } from './ui/card';
+import { HostBadge, RoleTag } from './ui/host-badge';
 
 interface Band {
   warnPercent: number;
@@ -178,11 +180,13 @@ function chartWindow(range: DateRange | null): string {
 
 function HostSection({
   host,
+  hostRole: role,
   thresholds,
   history,
   range,
 }: {
   host: HostStatus;
+  hostRole: HostRole;
   thresholds: SystemResponse['thresholds'];
   history: HostMetric[];
   range: DateRange | null;
@@ -203,9 +207,9 @@ function HostSection({
   return (
     <div className="border-b border-hairline px-4 py-4 last:border-b-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-          <Server aria-hidden className="size-4 text-ink-muted" />
-          {host.host}
+        <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+          <HostBadge host={host.host} hostRole={role} />
+          <RoleTag hostRole={role} />
           {host.hostname && host.hostname !== host.host ? (
             <span className="text-xs font-normal text-ink-muted">{host.hostname}</span>
           ) : null}
@@ -228,7 +232,7 @@ function HostSection({
       </div>
 
       {host.ok ? null : (
-        <p className="mb-3 rounded-md bg-critical/8 px-3 py-2 text-xs text-critical">
+        <p className="mb-3 rounded-md bg-critical/8 px-3 py-2 text-xs [overflow-wrap:anywhere] text-critical">
           {host.error ?? 'The last read failed.'}
         </p>
       )}
@@ -283,7 +287,7 @@ function HostSection({
       ) : null}
 
       {points.length > 1 ? (
-        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2">
           <Sparkline
             title={`CPU, ${chartWindow(range)}`}
             points={points}
@@ -302,7 +306,16 @@ function HostSection({
   );
 }
 
-export function ResourcePanel({ range }: { range: DateRange | null }) {
+/** `host` comes from the switcher at the top of the page; null shows every host. */
+export function ResourcePanel({
+  range,
+  host: selected,
+  roles,
+}: {
+  range: DateRange | null;
+  host: string | null;
+  roles: Map<string, HostRole>;
+}) {
   // The meters stay live even inside a range: HostStatus is a single upserted row, so there is
   // no reading from the 3rd to show. Only the charts, which are per-poll samples, move.
   const { data, refresh } = usePoll<SystemResponse>('/api/system', 15_000);
@@ -326,7 +339,15 @@ export function ResourcePanel({ range }: { range: DateRange | null }) {
     }
   }
 
-  const hosts = data?.items ?? [];
+  const all = data?.items ?? [];
+  const order = orderHosts(
+    all.map((host) => host.host),
+    roles,
+  );
+  const shown = all.some((host) => host.host === selected)
+    ? all.filter((host) => host.host === selected)
+    : all;
+  const hosts = [...shown].sort((a, b) => order.indexOf(a.host) - order.indexOf(b.host));
 
   return (
     <CollapsibleCard
@@ -352,6 +373,7 @@ export function ResourcePanel({ range }: { range: DateRange | null }) {
             <HostSection
               key={host.host}
               host={host}
+              hostRole={roles.get(host.host) ?? null}
               thresholds={data.thresholds}
               history={history?.items ?? []}
               range={range}

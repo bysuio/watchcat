@@ -39,6 +39,8 @@ const EVICTION_GRACE_MINUTES = 2;
  */
 const EVALUATION_GRACE_MS = 20_000;
 export const UNMATCHED_TARGET = '_unmatched';
+/** The host recorded for lines from watchcat's own `accessLogPath`, which no agent sent. */
+export const LOCAL_LOG_HOST = '';
 
 interface Accumulator {
   requests: number;
@@ -63,6 +65,15 @@ interface Matcher {
   config: TrafficTargetConfig;
 }
 
+/**
+ * One minute of one target. Stored per host, so the dashboard can show each machine's share;
+ * judged as a whole, so TK and DR cannot raise and resolve the same alert against each other.
+ */
+interface Minute {
+  total: Accumulator;
+  byHost: Map<string, Accumulator>;
+}
+
 function emptyAccumulator(): Accumulator {
   return {
     requests: 0,
@@ -79,10 +90,33 @@ function emptyAccumulator(): Accumulator {
   };
 }
 
+/** Counts one request into a minute's accumulator. */
+function add(acc: Accumulator, entry: AccessLogEntry): void {
+  acc.requests += 1;
+  acc.bytes += entry.bytes;
+  if (entry.status >= 500) acc.s5xx += 1;
+  else if (entry.status >= 400) acc.s4xx += 1;
+  else if (entry.status >= 300) acc.s3xx += 1;
+  else if (entry.status >= 200) acc.s2xx += 1;
+
+  if (entry.latencyMs !== undefined) {
+    acc.sumMs += entry.latencyMs;
+    acc.latencyCount += 1;
+    if (entry.latencyMs > acc.maxMs) acc.maxMs = entry.latencyMs;
+    if (acc.latencies.length < LATENCY_SAMPLE_CAP) {
+      acc.latencies.push(entry.latencyMs);
+    } else {
+      // Reservoir sampling keeps the retained sample representative of the whole minute.
+      const index = Math.floor(Math.random() * acc.latencyCount);
+      if (index < LATENCY_SAMPLE_CAP) acc.latencies[index] = entry.latencyMs;
+    }
+  }
+}
+
 @Injectable()
 export class TrafficService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(TrafficService.name);
-  private readonly buckets = new Map<string, Map<number, Accumulator>>();
+  private readonly buckets = new Map<string, Map<number, Minute>>();
   private matchers: Matcher[] = [];
   private parser: LogParser = createParser('json');
   private tailer: LogTailer | null = null;
@@ -151,7 +185,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     // that — parsing, target matching, buckets, alerts — is shared.
     if (traffic.accessLogPath !== '') {
       this.tailer = new LogTailer(traffic.accessLogPath);
-      this.tailer.on('line', (line: string) => this.onLine(line));
+      this.tailer.on('line', (line: string) => this.onLine(line, LOCAL_LOG_HOST));
       this.tailer.on('rotate', () =>
         this.logger.log('Access log rotated; following the new file.'),
       );
@@ -170,7 +204,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
 
     this.agentLogs = new AgentLogSource({
       agents: this.agents,
-      onLine: (line: string) => this.onLine(line),
+      onLine: (line: string, host: string) => this.onLine(line, host),
     });
     this.agentLogs.start(this.hosts.hosts);
 
@@ -240,7 +274,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private onLine(line: string): void {
+  private onLine(line: string, host: string): void {
     this.stats.linesRead += 1;
     this.stats.lastLineAt = new Date();
 
@@ -255,11 +289,11 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     if (!target) {
       this.stats.linesUnmatched += 1;
       if (!this.config.traffic.captureUnmatched) return;
-      this.accumulate(UNMATCHED_TARGET, entry);
+      this.accumulate(UNMATCHED_TARGET, entry, host);
       return;
     }
 
-    this.accumulate(target, entry);
+    this.accumulate(target, entry, host);
   }
 
   /** A configured format that does not fit the log produces silence; say so once, loudly. */
@@ -289,7 +323,7 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     return null;
   }
 
-  private accumulate(target: string, entry: AccessLogEntry): void {
+  private accumulate(target: string, entry: AccessLogEntry, host: string): void {
     const bucketMs = Math.floor(entry.at.getTime() / MINUTE_MS) * MINUTE_MS;
     if (Math.abs(bucketMs - Date.now()) > MAX_CLOCK_SKEW_MS) return;
     if (bucketMs < this.evictionHorizon) {
@@ -303,31 +337,19 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
       this.buckets.set(target, minutes);
     }
 
-    let acc = minutes.get(bucketMs);
-    if (!acc) {
-      acc = emptyAccumulator();
-      minutes.set(bucketMs, acc);
+    let minute = minutes.get(bucketMs);
+    if (!minute) {
+      minute = { total: emptyAccumulator(), byHost: new Map() };
+      minutes.set(bucketMs, minute);
+    }
+    let onHost = minute.byHost.get(host);
+    if (!onHost) {
+      onHost = emptyAccumulator();
+      minute.byHost.set(host, onHost);
     }
 
-    acc.requests += 1;
-    acc.bytes += entry.bytes;
-    if (entry.status >= 500) acc.s5xx += 1;
-    else if (entry.status >= 400) acc.s4xx += 1;
-    else if (entry.status >= 300) acc.s3xx += 1;
-    else if (entry.status >= 200) acc.s2xx += 1;
-
-    if (entry.latencyMs !== undefined) {
-      acc.sumMs += entry.latencyMs;
-      acc.latencyCount += 1;
-      if (entry.latencyMs > acc.maxMs) acc.maxMs = entry.latencyMs;
-      if (acc.latencies.length < LATENCY_SAMPLE_CAP) {
-        acc.latencies.push(entry.latencyMs);
-      } else {
-        // Reservoir sampling keeps the retained sample representative of the whole minute.
-        const index = Math.floor(Math.random() * acc.latencyCount);
-        if (index < LATENCY_SAMPLE_CAP) acc.latencies[index] = entry.latencyMs;
-      }
-    }
+    add(minute.total, entry);
+    add(onHost, entry);
   }
 
   /**
@@ -367,8 +389,11 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
         : Date.now() - MINUTE_MS - EVALUATION_GRACE_MS;
 
       for (const [target, minutes] of this.buckets) {
-        for (const [bucketMs, acc] of minutes) {
-          await this.persist(target, bucketMs, acc);
+        for (const [bucketMs, minute] of minutes) {
+          for (const [host, onHost] of minute.byHost) {
+            await this.persist(host, target, bucketMs, onHost);
+          }
+          const acc = minute.total;
 
           // Rules run once per minute, and only once the minute has been fully read. A line
           // arriving later still merges into the accumulator and updates the stored row, but
@@ -402,7 +427,12 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async persist(target: string, bucketMs: number, acc: Accumulator): Promise<void> {
+  private async persist(
+    host: string,
+    target: string,
+    bucketMs: number,
+    acc: Accumulator,
+  ): Promise<void> {
     const values = {
       requests: acc.requests,
       s2xx: acc.s2xx,
@@ -416,8 +446,8 @@ export class TrafficService implements OnModuleInit, OnModuleDestroy {
     };
 
     await this.prisma.trafficBucket.upsert({
-      where: { target_bucketStart: { target, bucketStart: new Date(bucketMs) } },
-      create: { target, bucketStart: new Date(bucketMs), ...values },
+      where: { host_target_bucketStart: { host, target, bucketStart: new Date(bucketMs) } },
+      create: { host, target, bucketStart: new Date(bucketMs), ...values },
       update: values,
     });
   }

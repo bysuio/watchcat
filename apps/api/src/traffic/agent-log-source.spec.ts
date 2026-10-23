@@ -33,7 +33,10 @@ function fakeAgent(options: { size: number; pages?: AgentLogChunk[]; snapshotSiz
         agent: {
           version: '0.1.0',
           startedAt: 'x',
-          accessLog: { path: '/var/log/nginx/access.log', size: options.snapshotSize ?? options.size },
+          accessLog: {
+            path: '/var/log/nginx/access.log',
+            size: options.snapshotSize ?? options.size,
+          },
         },
       }) as AgentSnapshot,
   );
@@ -103,12 +106,16 @@ describe('AgentLogSource', () => {
       ],
     });
     const lines: string[] = [];
-    const source = new AgentLogSource({ agents: fake.agents, onLine: (l) => lines.push(l) });
+    const source = new AgentLogSource({
+      agents: fake.agents,
+      onLine: (l, host) => lines.push(`${host}:${l}`),
+    });
 
     await tickOnce(source, [agentHost()]);
     await tickOnce(source, [agentHost()]);
 
-    expect(lines).toEqual(['one', 'two', 'three']);
+    // Tagged with the host, so traffic can be told apart per machine.
+    expect(lines).toEqual(['app-a:one', 'app-a:two', 'app-a:three']);
     expect(fake.requestedOffsets).toEqual([0, 10]);
   });
 
@@ -176,7 +183,8 @@ describe('AgentLogSource', () => {
 
   it('ignores a host whose agent serves no log', async () => {
     const snapshot = vi.fn(
-      async () => ({ agent: { version: '0.1.0', startedAt: 'x', accessLog: null } }) as AgentSnapshot,
+      async () =>
+        ({ agent: { version: '0.1.0', startedAt: 'x', accessLog: null } }) as AgentSnapshot,
     );
     const logs = vi.fn();
     const source = new AgentLogSource({

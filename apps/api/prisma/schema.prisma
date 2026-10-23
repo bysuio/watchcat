@@ -18,11 +18,14 @@ datasource db {
   provider = "sqlite"
 }
 
-/// Latest TLS certificate state for one host:port. One row per target, upserted on each check.
+/// Latest TLS certificate state for one host:port, as one server serves it. One row per check,
+/// upserted each run.
 model CertStatus {
   id        Int       @id @default(autoincrement())
   host      String
   port      Int       @default(443)
+  /// The `hosts[].name` dialled for this check, or "" when the name was resolved through DNS.
+  via       String    @default("")
   ok        Boolean   @default(false)
   issuer    String?
   subject   String?
@@ -33,7 +36,7 @@ model CertStatus {
   error     String?
   checkedAt DateTime  @default(now())
 
-  @@unique([host, port])
+  @@unique([host, port, via])
 }
 
 /// Latest observed state for one Docker container.
@@ -138,9 +141,12 @@ model HostMetric {
   @@index([at])
 }
 
-/// One minute of nginx access-log traffic for one configured target.
+/// One minute of nginx access-log traffic for one configured target, on one host.
 model TrafficBucket {
   id          Int      @id @default(autoincrement())
+  /// The `hosts[].name` whose log the lines came from. "" for watchcat's own log file, and for
+  /// rows written before traffic was split by host.
+  host        String   @default("")
   target      String
   bucketStart DateTime
   requests    Int      @default(0)
@@ -153,7 +159,7 @@ model TrafficBucket {
   p95Ms       Float    @default(0)
   maxMs       Float    @default(0)
 
-  @@unique([target, bucketStart])
+  @@unique([host, target, bucketStart])
   @@index([bucketStart])
 }
 

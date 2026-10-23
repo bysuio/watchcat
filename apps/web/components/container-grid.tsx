@@ -1,14 +1,16 @@
 'use client';
 
-import { ChevronDown, RefreshCw, Search, Server, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useId, useState } from 'react';
-import { type ContainerStatus, del, post, usePoll } from '@/lib/api';
+import { type ContainerStatus, del, type FailoverStatus, post, usePoll } from '@/lib/api';
 import { groupByHost, type HostGroup, matchesQuery } from '@/lib/containers';
+import { type HostRole, orderHosts, recordsFor } from '@/lib/hosts';
 import { cn, formatSince, formatUptime } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
 import { CollapsibleCard, Empty } from './ui/card';
+import { HostBadge, RoleTag } from './ui/host-badge';
 
 function stateTone(container: ContainerStatus): { tone: Tone; label: string } {
   if (container.state === 'missing') return { tone: 'critical', label: 'Missing' };
@@ -19,7 +21,19 @@ function stateTone(container: ContainerStatus): { tone: Tone; label: string } {
   return { tone: 'good', label: 'Running' };
 }
 
-export function ContainerGrid() {
+/**
+ * `host` comes from the switcher at the top of the page; null shows every host. `failover`
+ * marks the containers a failover record depends on, and gives each host its role.
+ */
+export function ContainerGrid({
+  host,
+  failover,
+  roles,
+}: {
+  host: string | null;
+  failover: FailoverStatus | null;
+  roles: Map<string, HostRole>;
+}) {
   const { data, refresh } = usePoll<{ items: ContainerStatus[]; lastRunAt: string | null }>(
     '/api/containers',
     10_000,
@@ -27,7 +41,6 @@ export function ContainerGrid() {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [hostFilter, setHostFilter] = useState<string | null>(null);
   // Collapsed rather than expanded, so a host that appears later starts open like the rest.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
@@ -73,14 +86,18 @@ export function ContainerGrid() {
   // The default socket is stored as `local`; only a configured `docker.hosts` list makes the
   // host worth showing, and worth grouping and filtering by.
   const showHost = items.some((container) => container.host !== 'local');
-  const hosts = groupByHost(items);
-  // A host removed from the config takes its chip with it; the filter must not outlive the chip.
-  const activeHost = hosts.some((group) => group.host === hostFilter) ? hostFilter : null;
+  // A host that has gone from the data (removed from the config) shows everything, rather than
+  // an empty panel that looks like every container vanished.
+  const activeHost = items.some((container) => container.host === host) ? host : null;
   const visible = items.filter(
     (container) =>
       (activeHost === null || container.host === activeHost) && matchesQuery(container, query),
   );
-  const groups = groupByHost(visible);
+  const order = orderHosts(
+    visible.map((container) => container.host),
+    roles,
+  );
+  const groups = groupByHost(visible).sort((a, b) => order.indexOf(a.host) - order.indexOf(b.host));
 
   return (
     <CollapsibleCard
@@ -101,7 +118,7 @@ export function ContainerGrid() {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-4 py-2">
-            <label className="relative min-w-48 flex-1">
+            <label className="relative min-w-0 flex-1">
               <Search
                 aria-hidden
                 className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-ink-muted"
@@ -117,28 +134,6 @@ export function ContainerGrid() {
                 className="h-8 w-full rounded-md border border-hairline bg-transparent pr-2 pl-8 text-xs text-ink placeholder:text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-series-1"
               />
             </label>
-            {showHost ? (
-              <fieldset className="flex flex-wrap items-center gap-1">
-                <legend className="sr-only">Filter by host</legend>
-                <Button active={activeHost === null} onClick={() => setHostFilter(null)}>
-                  All
-                  <span className="tabular text-ink-muted">{items.length}</span>
-                </Button>
-                {hosts.map((group) => (
-                  <Button
-                    key={group.host}
-                    active={activeHost === group.host}
-                    onClick={() => setHostFilter(group.host)}
-                  >
-                    {group.host}
-                    <span className="tabular text-ink-muted">{group.items.length}</span>
-                    {group.failing > 0 ? (
-                      <span className="tabular text-critical">· {group.failing} failing</span>
-                    ) : null}
-                  </Button>
-                ))}
-              </fieldset>
-            ) : null}
           </div>
 
           {visible.length === 0 ? (
@@ -151,6 +146,8 @@ export function ContainerGrid() {
                 <HostSection
                   key={group.host}
                   group={group}
+                  hostRole={roles.get(group.host) ?? null}
+                  failover={failover}
                   open={!collapsed.has(group.host)}
                   onToggle={() => toggleHost(group.host)}
                   onForget={forget}
@@ -158,7 +155,7 @@ export function ContainerGrid() {
               ))}
             </div>
           ) : (
-            <ContainerList items={visible} onForget={forget} />
+            <ContainerList items={visible} failover={failover} onForget={forget} />
           )}
         </>
       )}
@@ -168,11 +165,15 @@ export function ContainerGrid() {
 
 function HostSection({
   group,
+  hostRole: role,
+  failover,
   open,
   onToggle,
   onForget,
 }: {
   group: HostGroup;
+  hostRole: HostRole;
+  failover: FailoverStatus | null;
   open: boolean;
   onToggle: () => void;
   onForget: (host: string, name: string) => Promise<void>;
@@ -192,7 +193,7 @@ function HostSection({
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={onToggle}
-          className="flex w-full items-center gap-2 px-4 py-1.5 text-left transition-colors hover:bg-ink/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-series-1"
+          className="flex w-full flex-wrap items-center gap-2 px-4 py-1.5 text-left transition-colors hover:bg-ink/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-series-1"
         >
           <ChevronDown
             aria-hidden
@@ -201,8 +202,8 @@ function HostSection({
               !open && '-rotate-90',
             )}
           />
-          <Server aria-hidden className="size-3.5 text-ink-muted" />
-          {group.host}
+          <HostBadge host={group.host} hostRole={role} />
+          <RoleTag hostRole={role} />
           <span className="tabular text-ink-muted">
             {group.items.length} {group.items.length === 1 ? 'container' : 'containers'}
           </span>
@@ -214,7 +215,9 @@ function HostSection({
         </button>
       </h3>
       <div id={bodyId}>
-        {open ? <ContainerList items={group.items} onForget={onForget} /> : null}
+        {open ? (
+          <ContainerList items={group.items} failover={failover} onForget={onForget} />
+        ) : null}
       </div>
     </section>
   );
@@ -222,15 +225,20 @@ function HostSection({
 
 function ContainerList({
   items,
+  failover,
   onForget,
 }: {
   items: ContainerStatus[];
+  failover: FailoverStatus | null;
   onForget: (host: string, name: string) => Promise<void>;
 }) {
   return (
-    <ul className="grid gap-px bg-hairline sm:grid-cols-2 xl:grid-cols-3">
+    // minmax(0, 1fr), not the implicit auto column: a truncated name's min-content is its full
+    // length, and the longest one would otherwise stretch the column past a phone's screen.
+    <ul className="grid grid-cols-[minmax(0,1fr)] gap-px bg-hairline sm:grid-cols-2 xl:grid-cols-3">
       {items.map((container) => {
         const status = stateTone(container);
+        const records = recordsFor(failover, container.host, container.name);
         return (
           <li key={container.id} className="group bg-surface p-4">
             <div className="flex items-start justify-between gap-2">
@@ -241,6 +249,12 @@ function ContainerList({
                 <p className="truncate text-xs text-ink-muted" title={container.image}>
                   {container.image}
                 </p>
+                {records.length > 0 ? (
+                  <p className="mt-1 flex items-start gap-1 text-xs text-ink-2">
+                    <ArrowLeftRight aria-hidden className="mt-0.5 size-3 shrink-0" />
+                    <span className="break-all">Failover · {records.join(', ')}</span>
+                  </p>
+                ) : null}
               </div>
               <Badge tone={status.tone}>{status.label}</Badge>
             </div>

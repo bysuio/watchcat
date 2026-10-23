@@ -68,6 +68,8 @@ export interface CertStatus {
   id: number;
   host: string;
   port: number;
+  /** The `hosts[].name` the certificate was read on, or "" when it was reached through DNS. */
+  via: string;
   ok: boolean;
   issuer: string | null;
   subject: string | null;
@@ -178,6 +180,25 @@ export interface TrafficSummary {
     /** Present instead of the three rolling windows when a date range was asked for. */
     range?: TrafficSummaryWindow;
   }[];
+}
+
+export interface FailoverTarget {
+  record: string;
+  host: string;
+  drHost: string | null;
+  containers: string[];
+  drContainers: string[];
+  primary: string;
+  dr: string;
+  /** Where watchcat last pointed the record. A change made by hand in Route53 shows at restart. */
+  servingFrom: 'primary' | 'dr';
+}
+
+export interface FailoverStatus {
+  mode: 'off' | 'suggest' | 'auto';
+  downForSeconds: number;
+  unreachableForSeconds: number | null;
+  targets: FailoverTarget[];
 }
 
 export interface PollResult<T> {

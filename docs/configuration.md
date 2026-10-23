@@ -219,7 +219,17 @@ targets:
   - host: 10.0.0.20            # dial an IP...
     port: 443
     serverName: mail.example.com   # ...but send this SNI name
+  - host: example.com
+    hosts: [app-a, dr-1]       # read it on each of these servers
 ```
+
+**`hosts`** checks the name on each listed server rather than wherever DNS points: watchcat dials
+that host's `agentUrl` address and sends the name as SNI, so each server's own certificate is
+read, and alerted on, separately (`dr-1/example.com:443`). This is what catches a standby whose
+certificate stopped renewing — DNS never points at it until the day it has to serve. Every name
+must be a host with an `agentUrl`; the others are skipped with an error in the log. The
+dashboard's host switcher shows a certificate under the host it was read on; one read through
+DNS shows under All only.
 
 watchcat connects with certificate validation **reported rather than enforced**, because an
 already-expired certificate would abort the handshake — and its expiry date is the thing you
@@ -374,6 +384,11 @@ matches to targets, buckets and alerts on:
 **Do not run both against the same log.** Every request would be counted twice. Set
 `accessLogPath: ''` to turn the local tailer off once the log arrives from an agent
 ([decisions/0003](./decisions/0003-agent-access-logs.md)).
+
+Lines are counted per host: each agent's log is stored under its `hosts[].name` (the local tailer
+under none), so the dashboard can show one machine's traffic. Alert rules still judge a target's
+minute as a whole, across hosts. Rows written before this split carry no host and count only in
+the All view.
 
 The agent ships bytes and never parses them, so `traffic.format` still decides how to read a
 line — one agent serves nginx, Apache, or anything else that appends to a file.

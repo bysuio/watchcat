@@ -6,11 +6,14 @@ import { Suspense, useCallback } from 'react';
 import { AlertFeed } from '@/components/alert-feed';
 import { CertTable } from '@/components/cert-table';
 import { ContainerGrid } from '@/components/container-grid';
+import { FailoverPanel } from '@/components/failover-panel';
+import { HostSwitcher } from '@/components/host-switcher';
 import { RangePicker } from '@/components/range-picker';
 import { ResourcePanel } from '@/components/resource-panel';
 import { StatTiles } from '@/components/stat-tiles';
 import { TrafficPanel } from '@/components/traffic-panel';
-import { type Overview, usePoll } from '@/lib/api';
+import { type FailoverStatus, type Overview, usePoll } from '@/lib/api';
+import { hostRoles } from '@/lib/hosts';
 import { type DateRange, formatRange, readRange } from '@/lib/range';
 import { formatSince } from '@/lib/utils';
 
@@ -44,14 +47,26 @@ function Dashboard() {
     window.history.pushState(null, '', search ? `?${search}` : window.location.pathname);
   }, []);
 
+  // The host, like the range, lives in the URL: "TK only" is a view worth linking to.
+  const host = params.get('host');
+  const chooseHost = useCallback((next: string | null) => {
+    const query = new URLSearchParams(window.location.search);
+    if (next) query.set('host', next);
+    else query.delete('host');
+    const search = query.toString();
+    window.history.pushState(null, '', search ? `?${search}` : window.location.pathname);
+  }, []);
+
   const { data: overview, error, updatedAt } = usePoll<Overview>('/api/overview', 10_000);
+  const { data: failover } = usePoll<FailoverStatus>('/api/failover', 15_000);
+  const roles = hostRoles(failover);
 
   return (
     <div className="mx-auto max-w-[90rem] px-4 py-6 sm:px-6 lg:py-8">
       <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
         <div>
           <Title />
-          <p className="mt-1 text-xs text-ink-muted">
+          <p className="mt-1 text-xs [overflow-wrap:anywhere] text-ink-muted">
             {overview?.config.path
               ? `Config: ${overview.config.path}`
               : 'Running with defaults — no watchcat.yml found'}
@@ -85,10 +100,12 @@ function Dashboard() {
           </p>
         ) : null}
         <StatTiles overview={overview} />
-        <CertTable />
-        <ContainerGrid />
-        <ResourcePanel range={range} />
-        <TrafficPanel overview={overview} range={range} />
+        <FailoverPanel failover={failover} />
+        <HostSwitcher roles={roles} selected={host} onSelect={chooseHost} />
+        <CertTable host={host} roles={roles} />
+        <ContainerGrid host={host} failover={failover} roles={roles} />
+        <ResourcePanel range={range} host={host} roles={roles} />
+        <TrafficPanel overview={overview} range={range} host={host} />
         <AlertFeed range={range} />
       </main>
 

@@ -17,6 +17,19 @@ interface Point {
   p95Ms: number;
 }
 
+/**
+ * Adds a minute from another host into the point for the same minute. Requests add up; p95 takes
+ * the worse of the two, as downsampling does, since the hosts' samples are not kept.
+ */
+function mergeInto(existing: Point, point: Point): void {
+  existing.requests += point.requests;
+  existing.s2xx += point.s2xx;
+  existing.s3xx += point.s3xx;
+  existing.s4xx += point.s4xx;
+  existing.s5xx += point.s5xx;
+  existing.p95Ms = Math.max(existing.p95Ms, point.p95Ms);
+}
+
 /** Collapses one-minute rows into at most MAX_POINTS points so a 24h window stays plottable. */
 function downsample(points: Point[], stepMinutes: number): Point[] {
   if (stepMinutes <= 1) return points;
@@ -31,16 +44,16 @@ function downsample(points: Point[], stepMinutes: number): Point[] {
       grouped.set(key, { ...point, t: key });
       continue;
     }
-    existing.requests += point.requests;
-    existing.s2xx += point.s2xx;
-    existing.s3xx += point.s3xx;
-    existing.s4xx += point.s4xx;
-    existing.s5xx += point.s5xx;
     // Worst minute in the group: averaging percentiles hides the spike that matters.
-    existing.p95Ms = Math.max(existing.p95Ms, point.p95Ms);
+    mergeInto(existing, point);
   }
 
   return [...grouped.values()].sort((a, b) => a.t - b.t);
+}
+
+/** `?host=TK` narrows to one machine's log; without it every host's rows add up. */
+function hostWhere(host?: string): { host?: string } {
+  return host ? { host } : {};
 }
 
 @Controller('api/traffic')
@@ -59,6 +72,7 @@ export class TrafficController {
     @Query('minutes') minutes?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('host') host?: string,
   ) {
     const range = parseTimeRange(from, to);
     const window = range ? spanMinutes(range) : Math.min(Math.max(Number(minutes) || 60, 5), 1440);
@@ -66,14 +80,14 @@ export class TrafficController {
     const end = range ? range.to : new Date();
 
     const rows = await this.prisma.trafficBucket.findMany({
-      where: { bucketStart: { gte: start, lte: end } },
+      where: { bucketStart: { gte: start, lte: end }, ...hostWhere(host) },
       orderBy: { bucketStart: 'asc' },
     });
 
     const byTarget = new Map<string, Point[]>();
     for (const row of rows) {
       const list = byTarget.get(row.target) ?? [];
-      list.push({
+      const point = {
         t: row.bucketStart.getTime(),
         requests: row.requests,
         s2xx: row.s2xx,
@@ -81,7 +95,11 @@ export class TrafficController {
         s4xx: row.s4xx,
         s5xx: row.s5xx,
         p95Ms: Math.round(row.p95Ms),
-      });
+      };
+      // Rows come ordered by minute, so another host's row for the same minute is the last one.
+      const last = list.at(-1);
+      if (last && last.t === point.t) mergeInto(last, point);
+      else list.push(point);
       byTarget.set(row.target, list);
     }
 
@@ -102,7 +120,11 @@ export class TrafficController {
    * one it is a single `range` total, because "last 24h" means nothing while looking at March.
    */
   @Get('summary')
-  async summary(@Query('from') from?: string, @Query('to') to?: string) {
+  async summary(
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('host') host?: string,
+  ) {
     const range = parseTimeRange(from, to);
     const windows: Record<string, { gte: Date; lte?: Date }> = range
       ? { range: { gte: range.from, lte: range.to } }
@@ -116,7 +138,7 @@ export class TrafficController {
       Object.entries(windows).map(async ([key, bucketStart]) => {
         const rows = await this.prisma.trafficBucket.groupBy({
           by: ['target'],
-          where: { bucketStart },
+          where: { bucketStart, ...hostWhere(host) },
           _sum: { requests: true, s4xx: true, s5xx: true, bytes: true },
           _max: { p95Ms: true },
         });

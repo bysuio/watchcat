@@ -3,11 +3,13 @@
 import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { type CertStatus, post, usePoll } from '@/lib/api';
+import type { HostRole } from '@/lib/hosts';
 import { formatDate, formatSince } from '@/lib/utils';
 import { ActionError, messageOf } from './ui/action-error';
 import { Badge, type Tone } from './ui/badge';
 import { Button } from './ui/button';
 import { CollapsibleCard, Empty } from './ui/card';
+import { HostBadge } from './ui/host-badge';
 
 /** How far out the remaining-life bar is drawn full. A 90-day cert is a full bar. */
 const BAR_SCALE_DAYS = 90;
@@ -31,7 +33,11 @@ const BAR_COLOR: Record<Tone, string> = {
   neutral: 'var(--ink-muted)',
 };
 
-export function CertTable() {
+/**
+ * `host` comes from the switcher at the top of the page. A certificate belongs to a host only
+ * when it was read on that host (`ssl.targets[].hosts`); one read through DNS shows under All.
+ */
+export function CertTable({ host, roles }: { host: string | null; roles: Map<string, HostRole> }) {
   const { data, refresh } = usePoll<{ items: CertStatus[]; lastRunAt: string | null }>(
     '/api/ssl',
     30_000,
@@ -52,7 +58,8 @@ export function CertTable() {
     }
   }
 
-  const items = data?.items ?? [];
+  const all = data?.items ?? [];
+  const items = host === null ? all : all.filter((cert) => cert.via === host);
 
   return (
     <CollapsibleCard
@@ -68,8 +75,13 @@ export function CertTable() {
         </div>
       }
     >
-      {items.length === 0 ? (
+      {all.length === 0 ? (
         <Empty>No certificates configured. Add hosts under `ssl.targets` in watchcat.yml.</Empty>
+      ) : items.length === 0 ? (
+        <Empty>
+          No certificate is checked on {host}. Give an <code>ssl.targets</code> entry{' '}
+          <code>hosts: [{host}]</code> to read it there.
+        </Empty>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[46rem] text-sm">
@@ -91,7 +103,14 @@ export function CertTable() {
                 return (
                   <tr key={cert.id} className="border-b border-hairline/60 last:border-0">
                     <td className="px-4 py-2.5">
-                      <div className="font-medium text-ink">{cert.host}</div>
+                      <div className="flex items-center gap-2 font-medium text-ink">
+                        {cert.via ? (
+                          <HostBadge host={cert.via} hostRole={roles.get(cert.via) ?? null} />
+                        ) : (
+                          <span className="text-xs font-normal text-ink-muted">DNS</span>
+                        )}
+                        {cert.host}
+                      </div>
                       {cert.port !== 443 ? (
                         <div className="text-xs text-ink-muted tabular">port {cert.port}</div>
                       ) : null}

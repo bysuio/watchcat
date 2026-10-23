@@ -24,11 +24,12 @@ function makeDeps() {
     trafficBucket: {
       upsert: vi.fn(async ({ where, create, update }: never) => {
         const args = { where, create, update } as unknown as {
-          where: { target_bucketStart: { target: string; bucketStart: Date } };
+          where: { host_target_bucketStart: { host: string; target: string; bucketStart: Date } };
           create: Row;
           update: Row;
         };
-        const key = `${args.where.target_bucketStart.target}@${args.where.target_bucketStart.bucketStart.getTime()}`;
+        const { host, target, bucketStart } = args.where.host_target_bucketStart;
+        const key = `${host}/${target}@${bucketStart.getTime()}`;
         rows.set(key, { ...(rows.has(key) ? args.update : args.create) });
       }),
       aggregate: vi.fn(async () => ({ _sum: { requests: 0 } })),
@@ -65,7 +66,7 @@ function makeDeps() {
 }
 
 /** Feeds a line straight into the parser/matcher path, bypassing the file tailer. */
-function feed(service: TrafficService, at: number, status: number): void {
+function feed(service: TrafficService, at: number, status: number, host = 'TK'): void {
   const line = JSON.stringify({
     time: new Date(at).toISOString(),
     host: 'api.example.com',
@@ -76,7 +77,7 @@ function feed(service: TrafficService, at: number, status: number): void {
     rt: '0.010',
     upstream: '-',
   });
-  (service as unknown as { onLine(line: string): void }).onLine(line);
+  (service as unknown as { onLine(line: string, host: string): void }).onLine(line, host);
 }
 
 describe('TrafficService bucket lifecycle', () => {
@@ -113,7 +114,7 @@ describe('TrafficService bucket lifecycle', () => {
 
   /** Only the two counters these tests care about; the row carries latency fields too. */
   const rowFor = (minute: number) => {
-    const row = deps.rows.get(`api@${minute}`);
+    const row = deps.rows.get(`TK/api@${minute}`);
     return row && { requests: row.requests, s5xx: row.s5xx };
   };
 
@@ -254,5 +255,24 @@ describe('TrafficService bucket lifecycle', () => {
     await service.flush();
     expect(rowFor(T0)).toEqual({ requests: 2, s5xx: 0 });
     expect(deps.alerts.raise).not.toHaveBeenCalled();
+  });
+
+  it('stores each host its own row, and judges the alert on the minute as a whole', async () => {
+    // TK alone is healthy and DR alone is too quiet to judge (minRequests 10); together they are
+    // 30 requests at 33% 5xx. Judged per host, TK would resolve what the whole minute raises.
+    for (let i = 0; i < 20; i += 1) feed(service, T0 + 1_000, 200, 'TK');
+    for (let i = 0; i < 10; i += 1) feed(service, T0 + 1_000, 502, 'DR');
+
+    vi.setSystemTime(T0 + AFTER_GRACE_MS);
+    await service.flush();
+
+    expect(rowFor(T0)).toEqual({ requests: 20, s5xx: 0 });
+    const dr = deps.rows.get(`DR/api@${T0}`);
+    expect(dr && { requests: dr.requests, s5xx: dr.s5xx }).toEqual({ requests: 10, s5xx: 10 });
+    expect(deps.alerts.raise).toHaveBeenCalledTimes(1);
+    expect(deps.alerts.raise).toHaveBeenCalledWith(
+      expect.objectContaining({ title: expect.stringContaining('33.3%') }),
+    );
+    expect(deps.alerts.resolve).not.toHaveBeenCalled();
   });
 });

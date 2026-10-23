@@ -139,22 +139,32 @@ function Legend({ items }: { items: { label: string; color: string }[] }) {
   );
 }
 
+/** Adds `host=` to a query that may or may not already have one. */
+function withHost(query: string, host: string | null): string {
+  if (!host) return query;
+  const param = `host=${encodeURIComponent(host)}`;
+  return query ? `${query}&${param}` : `?${param}`;
+}
+
+/** `host` comes from the switcher at the top of the page; null adds every host's log up. */
 export function TrafficPanel({
   overview,
   range,
+  host,
 }: {
   overview: Overview | null;
   range: DateRange | null;
+  host: string | null;
 }) {
   const [minutes, setMinutes] = useState<number>(60);
   const [target, setTarget] = useState<string>(ALL);
 
   const { data } = usePoll<TrafficSeries>(
-    `/api/traffic${historyQuery(range, `minutes=${minutes}`)}`,
+    `/api/traffic${withHost(historyQuery(range, `minutes=${minutes}`), host)}`,
     range ? 0 : 15_000,
   );
   const { data: summary } = usePoll<TrafficSummary>(
-    `/api/traffic/summary${historyQuery(range, '')}`,
+    `/api/traffic/summary${withHost(historyQuery(range, ''), host)}`,
     range ? 0 : 15_000,
   );
   const multiDay = spansDays(range);
@@ -188,11 +198,13 @@ export function TrafficPanel({
     <CollapsibleCard
       title="Request traffic"
       subtitle={
-        overview.traffic.tailing
-          ? `Tailing ${overview.traffic.accessLogPath} · ${formatNumber(
-              overview.traffic.linesParsed,
-            )} of ${formatNumber(overview.traffic.linesRead)} lines parsed`
-          : 'Not tailing the access log yet'
+        host
+          ? `Requests ${host}'s nginx served`
+          : overview.traffic.tailing
+            ? `Tailing ${overview.traffic.accessLogPath} · ${formatNumber(
+                overview.traffic.linesParsed,
+              )} of ${formatNumber(overview.traffic.linesRead)} lines parsed`
+            : 'Not tailing the access log yet'
       }
       action={
         <div className="flex flex-wrap items-center gap-1.5">
@@ -280,7 +292,7 @@ export function TrafficPanel({
             </ResponsiveContainer>
           </figure>
 
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-2">
             <figure>
               <figcaption className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink-2">Errors</span>

@@ -17,6 +17,23 @@ const drUnfitFingerprint = (record: string) => `failover:${record}:dr-unfit`;
 
 const drContainersOf = (target: FailoverTargetConfig) => target.drContainers ?? target.containers;
 
+export interface FailoverStatus {
+  mode: 'off' | 'suggest' | 'auto';
+  downForSeconds: number;
+  unreachableForSeconds: number | null;
+  targets: {
+    record: string;
+    host: string;
+    drHost: string | null;
+    containers: string[];
+    drContainers: string[];
+    primary: string;
+    dr: string;
+    /** Where watchcat last pointed the record. A change made by hand in Route53 shows at restart. */
+    servingFrom: 'primary' | 'dr';
+  }[];
+}
+
 /**
  * Moves a DNS record to the DR server when a container behind it stays down.
  *
@@ -61,6 +78,26 @@ export class FailoverService implements OnModuleInit {
 
   private get targets(): FailoverTargetConfig[] {
     return this.config.failover.mode === 'off' ? [] : this.config.failover.targets;
+  }
+
+  /** For the dashboard. Empty targets while `mode` is off. */
+  get status(): FailoverStatus {
+    const { mode, downForSeconds, unreachableForSeconds } = this.config.failover;
+    return {
+      mode,
+      downForSeconds,
+      unreachableForSeconds: unreachableForSeconds ?? null,
+      targets: this.targets.map((target) => ({
+        record: target.record,
+        host: target.host,
+        drHost: target.drHost ?? null,
+        containers: target.containers,
+        drContainers: drContainersOf(target),
+        primary: target.primary,
+        dr: target.dr,
+        servingFrom: this.onDr.has(target.record) ? 'dr' : 'primary',
+      })),
+    };
   }
 
   onModuleInit(): void {

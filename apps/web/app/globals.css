@@ -24,6 +24,10 @@
 
   /* Categorical slot 1, used for single-series charts. */
   --series-1: #2a78d6;
+
+  /* Which machine, by its failover role. Never a status hue: green/amber/red mean health. */
+  --host-primary: #3b5bdb;
+  --host-standby: #7c4fd6;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +43,8 @@
     --axis: #383835;
     --hairline: rgba(255, 255, 255, 0.1);
     --series-1: #3987e5;
+    --host-primary: #6d8cff;
+    --host-standby: #a07ef0;
   }
 }
 
@@ -54,6 +60,8 @@
   --axis: #383835;
   --hairline: rgba(255, 255, 255, 0.1);
   --series-1: #3987e5;
+  --host-primary: #6d8cff;
+  --host-standby: #a07ef0;
 }
 
 @theme inline {
@@ -71,6 +79,8 @@
   --color-serious: var(--serious);
   --color-critical: var(--critical);
   --color-series-1: var(--series-1);
+  --color-host-primary: var(--host-primary);
+  --color-host-standby: var(--host-standby);
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 

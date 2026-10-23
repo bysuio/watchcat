@@ -11,6 +11,10 @@ function parseHostPort(value: string): { host: string; port?: number } {
   return { host: trimmed };
 }
 
+const hostName = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, 'letters, digits, `_`, `.` and `-` only');
+
 const sslTarget = z.preprocess(
   (value) => (typeof value === 'string' ? parseHostPort(value) : value),
   z.object({
@@ -18,6 +22,11 @@ const sslTarget = z.preprocess(
     port: z.number().int().min(1).max(65535).default(443),
     /** SNI name to send, when it differs from the host being dialled. */
     serverName: z.string().optional(),
+    /**
+     * `hosts[].name`s to check this name on, each by dialling that host's agent address with the
+     * name as SNI. Unset: one check, through DNS, of whichever server the name points at.
+     */
+    hosts: z.array(hostName).min(1).optional(),
   }),
 );
 
@@ -104,10 +113,6 @@ export const sslSchema = z
     targets: z.array(sslTarget).default([]),
   })
   .prefault({});
-
-const hostName = z
-  .string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, 'letters, digits, `_`, `.` and `-` only');
 
 /**
  * A machine to watch.

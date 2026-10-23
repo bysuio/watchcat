@@ -186,6 +186,23 @@ describe('FailoverService', () => {
     expect(point).not.toHaveBeenCalled();
   });
 
+  it('reports where each record is served from, for the dashboard', async () => {
+    const { service } = harness('auto', PRIMARY, { drHost: 'DR' });
+    expect(service.status.targets).toEqual([
+      expect.objectContaining({ record: RECORD, drHost: 'DR', servingFrom: 'primary' }),
+    ]);
+
+    for (let i = 0; i < 7; i++) {
+      await service.hostObserved('DR', healthy);
+      await poll(service, dbDown);
+    }
+    expect(service.status.targets[0]?.servingFrom).toBe('dr');
+
+    await poll(service, healthy);
+    await service.failBack(RECORD);
+    expect(service.status.targets[0]?.servingFrom).toBe('primary');
+  });
+
   it('does nothing at all when off, and clears failover alerts left from before', async () => {
     const { service, point, raised, alerts } = harness('off');
     await service.start();

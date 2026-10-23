@@ -4,14 +4,26 @@ import { CronJob } from 'cron';
 import { AlertsService } from '../alerts/alerts.service.js';
 import type { SslTargetConfig } from '../config/config.schema.js';
 import { WatchcatConfigService } from '../config/config.service.js';
+import { HostsService } from '../hosts/hosts.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { inspectCertificate, type CertInspection } from './ssl.checker.js';
 
 const CONCURRENCY = 5;
 const BOOT_DELAY_MS = 5_000;
 
-function targetKey(target: { host: string; port: number }): string {
-  return `${target.host}:${target.port}`;
+/** `example.net:443` through DNS, `DR/example.net:443` on one host — like `TK/web` for containers. */
+function targetKey(target: { host: string; port: number; via: string }): string {
+  return `${target.via ? `${target.via}/` : ''}${target.host}:${target.port}`;
+}
+
+/** One certificate read: a configured name, on one server. */
+interface CertCheck {
+  target: SslTargetConfig;
+  /** The `hosts[].name` dialled, or "" for DNS. */
+  via: string;
+  /** What the TLS connection goes to. The name itself still travels as SNI. */
+  dial: string;
+  key: string;
 }
 
 /** Formats a date the way a human reads an expiry: `2026-09-07 (UTC)`. */
@@ -31,7 +43,39 @@ export class SslService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly alerts: AlertsService,
     private readonly scheduler: SchedulerRegistry,
+    private readonly hosts: HostsService,
   ) {}
+
+  /**
+   * Expands each target into the reads it asks for. A host without an agent has no address to
+   * dial here, so it is skipped with an error rather than silently checked through DNS.
+   */
+  private checksFor(targets: SslTargetConfig[]): CertCheck[] {
+    const checks: CertCheck[] = [];
+    for (const target of targets) {
+      if (!target.hosts) {
+        checks.push({ target, via: '', dial: target.host, key: targetKey({ ...target, via: '' }) });
+        continue;
+      }
+      for (const name of target.hosts) {
+        const host = this.hosts.hosts.find((h) => h.name === name);
+        if (host?.transport.kind !== 'agent') {
+          this.logger.error(
+            `ssl: ${target.host} names host "${name}", which is not a host with an agentUrl, ` +
+              'so there is no address to check it on.',
+          );
+          continue;
+        }
+        checks.push({
+          target,
+          via: name,
+          dial: new URL(host.transport.agentUrl).hostname,
+          key: targetKey({ ...target, via: name }),
+        });
+      }
+    }
+    return checks;
+  }
 
   onModuleInit(): void {
     const { enabled, schedule, timezone, targets } = this.config.ssl;
@@ -95,11 +139,13 @@ export class SslService implements OnModuleInit {
     if (this.config.sourcePath === null) return;
 
     try {
-      const keep = targets.map(targetKey);
+      const keep = this.checksFor(targets).map((check) => check.key);
       // Alerts first, and independently of the rows: an open alert can outlive its row.
       await this.alerts.resolveForRemovedTargets('ssl', keep);
 
-      const stored = await this.prisma.certStatus.findMany({ select: { host: true, port: true } });
+      const stored = await this.prisma.certStatus.findMany({
+        select: { host: true, port: true, via: true },
+      });
       const stale = stored.filter((row) => !keep.includes(targetKey(row)));
       if (stale.length === 0) return;
 
@@ -128,18 +174,17 @@ export class SslService implements OnModuleInit {
     this.running = true;
 
     try {
-      const targets = this.config.ssl.targets;
+      const targets = this.checksFor(this.config.ssl.targets);
       let failures = 0;
 
       for (let i = 0; i < targets.length; i += CONCURRENCY) {
         const batch = targets.slice(i, i + CONCURRENCY);
-        const results = await Promise.allSettled(batch.map((target) => this.checkOne(target)));
+        const results = await Promise.allSettled(batch.map((check) => this.checkOne(check)));
         results.forEach((result, index) => {
           if (result.status === 'rejected') {
             failures += 1;
             this.logger.error(
-              `Certificate check for ${batch[index].host}:${batch[index].port} failed: ` +
-                String(result.reason),
+              `Certificate check for ${batch[index].key} failed: ` + String(result.reason),
             );
           }
         });
@@ -159,18 +204,18 @@ export class SslService implements OnModuleInit {
     }
   }
 
-  private async checkOne(target: SslTargetConfig): Promise<void> {
-    const key = targetKey(target);
-    const result = await inspectCertificate(target.host, target.port, {
-      serverName: target.serverName,
+  private async checkOne({ target, via, dial, key }: CertCheck): Promise<void> {
+    const result = await inspectCertificate(dial, target.port, {
+      serverName: target.serverName ?? target.host,
       timeoutMs: this.config.ssl.timeoutMs,
     });
 
     await this.prisma.certStatus.upsert({
-      where: { host_port: { host: target.host, port: target.port } },
+      where: { host_port_via: { host: target.host, port: target.port, via } },
       create: {
         host: target.host,
         port: target.port,
+        via,
         ok: result.ok && !result.chainError,
         issuer: result.issuer,
         subject: result.subject,
@@ -244,6 +289,8 @@ export class SslService implements OnModuleInit {
       });
     }
 
+    // The bare name as before, prefixed with the host when the check was made on one.
+    const name = key.replace(/:\d+$/, '');
     const band = this.bandFor(daysLeft);
     if (band) {
       active.push(fp.expiry);
@@ -253,8 +300,8 @@ export class SslService implements OnModuleInit {
         targetKey: key,
         severity: expired || daysLeft <= this.config.ssl.criticalDays ? 'critical' : 'warning',
         title: expired
-          ? `Certificate EXPIRED: ${target.host}`
-          : `Certificate expires in ${daysLeft} day(s): ${target.host}`,
+          ? `Certificate EXPIRED: ${name}`
+          : `Certificate expires in ${daysLeft} day(s): ${name}`,
         message: expired
           ? `The certificate for \`${key}\` expired on ${notAfter}.${issuer}`
           : `The certificate for \`${key}\` expires on ${notAfter} — ${daysLeft} day(s) left.${issuer}`,

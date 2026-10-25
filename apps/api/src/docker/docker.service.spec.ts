@@ -105,6 +105,25 @@ describe('DockerService boot reconciliation', () => {
     expect(resolveForRemovedTargets).toHaveBeenCalledWith('container', ['web', '_daemon']);
   });
 
+  it('forgets temporary names that docker compose left behind while recreating', async () => {
+    const { prune, forgotten, resolveForRemovedTargets } = makeService(
+      { enabled: true, include: ['*'], exclude: [] },
+      [agentHost('TK', 'http://10.0.0.11:9797')],
+      [
+        { host: 'TK', name: 'shop' },
+        { host: 'TK', name: '50e02e92d532_shop' },
+      ],
+    );
+
+    await prune();
+
+    expect(forgotten).toEqual([{ host: 'TK', name: '50e02e92d532_shop' }]);
+    expect(resolveForRemovedTargets).toHaveBeenCalledWith('container', [
+      'TK/shop',
+      'TK/_daemon',
+    ]);
+  });
+
   it('forgets everything, daemon alert included, when monitoring is turned off', async () => {
     const { prune, forgotten, resolveForRemovedTargets } = makeService(
       { enabled: false, include: ['*'], exclude: [] },
@@ -435,6 +454,22 @@ describe('DockerService.poll over a watchcat agent', () => {
     expect([...rows.keys()]).toEqual(['app-a/web']);
     expect(resolved).toContain('container:app-a/web:unhealthy');
     expect(raised).toEqual([]);
+  });
+
+  it('ignores the temporary name docker compose gives a container while recreating it', async () => {
+    const base = snapshot().containers ?? [];
+    const recreating = snapshot({
+      containers: [
+        { ...base[0], state: 'removing', health: 'unhealthy' },
+        { ...base[0], name: '50e02e92d532_web', containerId: 'id-new', state: 'created' },
+      ],
+    });
+    const { service, rows } = serviceWith(recreating);
+
+    await service.poll();
+
+    // `web` covers the swap; the temporary name would page "has disappeared" one poll later.
+    expect([...rows.keys()]).toEqual(['app-a/web']);
   });
 
   it('judges an exited container unhealthy even though the agent said nothing about health', async () => {

@@ -33,6 +33,14 @@ interface Observation {
   reason: string | null;
 }
 
+/**
+ * The name `docker compose up` gives a container while it recreates `name`: the old container's
+ * id (12 hex) and `_name`. It lives for one poll or so and is then renamed to `name`, so tracking
+ * it pages "has disappeared" for a container that is running fine under its real name — and that
+ * alert never resolves, because the temporary name never comes back. `name` itself is tracked.
+ */
+const COMPOSE_RECREATE_NAME = /^[0-9a-f]{12}_./;
+
 function daemonFingerprint(host: ResolvedHost): string {
   return `container:${targetKey(host, '_daemon')}:unreachable`;
 }
@@ -274,7 +282,12 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
 
   private isWatched(name: string): boolean {
     const { include, exclude } = this.config.docker;
-    return name !== '' && matchesAny(name, include) && !matchesAny(name, exclude);
+    return (
+      name !== '' &&
+      !COMPOSE_RECREATE_NAME.test(name) &&
+      matchesAny(name, include) &&
+      !matchesAny(name, exclude)
+    );
   }
 
   /** Null means this host does not report containers at all, which is not a failure. */

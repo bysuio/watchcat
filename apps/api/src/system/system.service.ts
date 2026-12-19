@@ -29,6 +29,9 @@ import { bandFor, pollsToSustain, SustainTracker, type Band } from './thresholds
  */
 const HOST_ROOT = process.env.WATCHCAT_HOST_ROOT ?? '/host';
 
+/** A disk must drop this many percentage points below a threshold to clear that level. */
+const DISK_RECOVERY_MARGIN = 1;
+
 interface Reading {
   host: HostReading;
   /** Version of the agent that produced this, or null for a host read directly. */
@@ -338,7 +341,7 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
       const fingerprint = `system:${host.name}:disk:${disk.path}`;
       keep.push(fingerprint);
       if (percent === null) continue;
-      const band = bandFor(percent, system.disk);
+      const band = await this.diskBand(fingerprint, percent);
       await this.applyBand({
         fingerprint,
         hostName: host.name,
@@ -358,6 +361,20 @@ export class SystemService implements OnModuleInit, OnModuleDestroy {
 
     // Closes out alerts for filesystems that have gone away since the last poll.
     await this.alerts.resolveOthers('system', host.name, keep);
+  }
+
+  /** Raise immediately, but keep the stored level across small dips, including after a restart. */
+  private async diskBand(fingerprint: string, percent: number): Promise<Band> {
+    const disk = this.config.system.disk;
+    const band = bandFor(percent, disk);
+    if (band === 'critical') return band;
+    if (percent <= disk.warnPercent - DISK_RECOVERY_MARGIN) return 'ok';
+    const nearCritical = percent > disk.criticalPercent - DISK_RECOVERY_MARGIN;
+    if (band === 'warning' && !nearCritical) return band;
+
+    const open = await this.alerts.findOpen(fingerprint);
+    if (open?.state === 'critical' && nearCritical) return 'critical';
+    return open ? 'warning' : band;
   }
 
   /** Raises, escalates or resolves one threshold alert according to the band it landed in. */

@@ -120,12 +120,16 @@ function harness(overrides: Record<string, unknown> = {}, unreachableAfterSecond
 
   const raised: AlertInput[] = [];
   const resolved: string[] = [];
+  const active = new Map<string, AlertInput>();
   const resolveOthers = vi.fn(async () => undefined);
   const alerts = {
+    findOpen: async (fingerprint: string) => active.get(fingerprint) ?? null,
     raise: vi.fn(async (input: AlertInput) => {
+      active.set(input.fingerprint, input);
       raised.push(input);
     }),
     resolve: vi.fn(async (fingerprint: string) => {
+      active.delete(fingerprint);
       resolved.push(fingerprint);
     }),
     resolveOthers,
@@ -264,6 +268,29 @@ describe('SystemService thresholds', () => {
     expect(disk?.state).toBe('critical');
     expect(disk?.title).toMatch(/99\.0% full/);
     expect(disk?.message).toMatch(/95\.0 GB of 96\.0 GB used/);
+  });
+
+  it('keeps a disk incident open across small dips on either threshold', async () => {
+    const h = harness();
+    const root = 'system:app-a:disk:/';
+    const poll = async (usedBytes: number) => {
+      h.snapshots.push(
+        snapshot({ disks: [{ path: '/', usedBytes, availableBytes: 1000 - usedBytes }] }),
+      );
+      await h.service.poll();
+    };
+
+    await poll(799);
+    expect(h.raised).toHaveLength(0);
+    h.resolved.length = 0;
+    for (const used of [800, 799, 800, 900, 899, 900, 890, 791]) await poll(used);
+    expect(h.resolved).not.toContain(root);
+    expect(h.raised.filter((a) => a.fingerprint === root).map((a) => a.state)).toEqual([
+      'warning', 'warning', 'warning', 'critical', 'critical', 'critical', 'warning', 'warning',
+    ]);
+
+    await poll(790);
+    expect(h.resolved).toContain(root);
   });
 
   it('alerts on memory pressure using availability, not free memory', async () => {

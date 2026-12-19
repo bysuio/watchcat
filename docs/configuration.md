@@ -348,8 +348,12 @@ Three details decide whether these numbers match the ones you would get by hand:
   averaging over minutes nobody measured is not a measurement.
 
 CPU and memory must stay out of band for `forMinutes` before anything is sent: a deploy that
-pins every core for twenty seconds is not an incident. Disk has no such window — a full disk
-does not recover on its own, so waiting only delays the fix.
+pins every core for twenty seconds is not an incident.
+
+Disk alerts fire immediately. To avoid repeated alerts as usage fluctuates, each level clears
+when usage falls at least one percentage point below its threshold. With the defaults, a
+warning opens at 80% and stays open at 79.9%. It resolves at 79% or less. A critical alert
+opens at 90% and drops to a warning when usage falls to 89% or less but remains above 79%.
 
 Crossing from warning into critical re-notifies immediately rather than waiting out
 `alerts.cooldownMinutes`; the situation escalated, it is not a repeat. It also moves the alert

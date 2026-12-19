@@ -59,6 +59,9 @@ model ContainerStatus {
   restartCount Int       @default(0)
   /// Consecutive bad polls. Alerts fire once this reaches docker.failuresBeforeAlert.
   failStreak   Int       @default(0)
+  /// Consecutive healthy polls. An open alert resolves once this reaches
+  /// docker.successesBeforeResolve; `starting` neither counts nor resets it.
+  okStreak     Int       @default(0)
   checkedAt    DateTime  @default(now())
 
   @@unique([host, name])
@@ -182,6 +185,9 @@ model Alert {
   /// Notifications for this incident are suppressed until this moment. Always has an end: a
   /// critical that was silenced and then forgotten is how an outage gets missed.
   mutedUntil  DateTime?
+  /// Discord thread for repeats and escalations. Recovery is posted in the parent channel
+  /// before the bot deletes the thread. Null when no thread was created.
+  threadId    String?
 
   @@index([createdAt])
   @@index([fingerprint, resolvedAt])

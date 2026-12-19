@@ -388,7 +388,20 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
       where: { host_name: { host: host.name, name } },
     });
 
-    const failStreak = observation.ok ? 0 : (previous?.failStreak ?? 0) + 1;
+    // `starting` says nothing yet: a restart has not shown it fixed anything, and the container
+    // that was failing before it often fails again once the start period is over. It neither
+    // resolves an open alert nor resets either streak.
+    const settling = observation.ok && observation.health === 'starting';
+    const failStreak = settling
+      ? (previous?.failStreak ?? 0)
+      : observation.ok
+        ? 0
+        : (previous?.failStreak ?? 0) + 1;
+    const okStreak = settling
+      ? (previous?.okStreak ?? 0)
+      : observation.ok
+        ? (previous?.okStreak ?? 0) + 1
+        : 0;
 
     await this.prisma.containerStatus.upsert({
       where: { host_name: { host: host.name, name } },
@@ -403,6 +416,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
         restartCount: observation.restartCount,
         ok: observation.ok,
         failStreak,
+        okStreak,
       },
       update: {
         containerId: observation.containerId,
@@ -413,6 +427,7 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
         restartCount: observation.restartCount,
         ok: observation.ok,
         failStreak,
+        okStreak,
         checkedAt: new Date(),
       },
     });
@@ -442,7 +457,12 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     );
 
     if (observation.ok) {
-      await this.alerts.resolve(fingerprint, `\`${key}\` is running and healthy again (${after}).`);
+      if (okStreak >= this.config.docker.successesBeforeResolve) {
+        await this.alerts.resolve(
+          fingerprint,
+          `\`${key}\` is running and healthy again (${after}, ${okStreak} healthy polls).`,
+        );
+      }
       return;
     }
 
@@ -457,7 +477,8 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
     await this.alerts.raise({
       kind: 'container',
       targetKey: key,
-      severity: observation.state === 'running' ? 'warning' : 'critical',
+      severity:
+        observation.state === 'running' && !this.servesARecord(host, name) ? 'warning' : 'critical',
       title: `Container ${key}: ${observation.reason}`,
       message:
         `\`${key}\` (${observation.image}) — ${observation.reason}.\n` +
@@ -466,6 +487,17 @@ export class DockerService implements OnModuleInit, OnModuleDestroy {
       fingerprint,
       state: after,
     });
+  }
+
+  /**
+   * Whether a failover record points at this container. Unhealthy there is an outage users see,
+   * so it repeats on the critical cooldown — a warning would say it once and then hold back
+   * for days, while the service stays down.
+   */
+  private servesARecord(host: ResolvedHost, name: string): boolean {
+    return this.config.failover.targets.some(
+      (target) => target.host === host.name && target.containers.includes(name),
+    );
   }
 
   /** Alerts on containers we were watching on `host` that are no longer present there at all. */

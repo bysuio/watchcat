@@ -99,6 +99,9 @@ docker:
   exclude: ['watchcat-*', '*-run-*']
   # Consecutive bad polls before alerting. 2 rides out an ordinary restart.
   failuresBeforeAlert: 2
+  # Consecutive healthy polls before an open alert resolves. A restart reports `starting` and
+  # may fail again, so a restart alone never announces "healthy again".
+  successesBeforeResolve: 4
   # Set false to also alert on running containers that define no HEALTHCHECK.
   treatNoHealthcheckAsOk: true
 

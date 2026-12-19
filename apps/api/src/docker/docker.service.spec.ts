@@ -258,7 +258,10 @@ describe('clientOptions', () => {
 });
 
 /** Prisma double that keeps container rows in a map, enough to observe reconcile's effects. */
-function pollHarness(unreachableAfterSeconds = 0) {
+function pollHarness(
+  unreachableAfterSeconds = 0,
+  options: { successesBeforeResolve?: number; failoverContainers?: string[] } = {},
+) {
   const rows = new Map<string, Row & { state: string; health: string; failStreak: number }>();
   const prisma = {
     containerStatus: {
@@ -311,7 +314,15 @@ function pollHarness(unreachableAfterSeconds = 0) {
       include: ['*'],
       exclude: [],
       failuresBeforeAlert: 2,
+      // 1 keeps the tests that are about hosts and include rules to one poll; the recovery tests
+      // below set their own.
+      successesBeforeResolve: options.successesBeforeResolve ?? 1,
       treatNoHealthcheckAsOk: true,
+    },
+    failover: {
+      targets: options.failoverContainers
+        ? [{ record: 'app.example.com', host: 'app-a', containers: options.failoverContainers }]
+        : [],
     },
   } as unknown as WatchcatConfigService;
 
@@ -594,5 +605,71 @@ describe('DockerService.poll over a watchcat agent', () => {
     // container on the host had disappeared.
     expect(raised).toEqual([]);
     expect(harness.rows.get('app-a/web')?.state).toBe('running');
+  });
+
+  /** A service whose agent reports `web` with each health in turn, one per poll. */
+  function webThrough(harness: ReturnType<typeof pollHarness>) {
+    const base = (snapshot().containers ?? [])[0];
+    let health = 'healthy';
+    const agents = {
+      snapshot: vi.fn(async () => snapshot({ containers: [{ ...base, health }] })),
+    } as unknown as AgentClient;
+    const service = new DockerService(
+      harness.config,
+      harness.prisma,
+      harness.alerts,
+      hostsOf(agentHost('app-a', 'http://10.0.0.11:9797')),
+      agents,
+      noFailover,
+    );
+    return async (...healths: string[]) => {
+      for (const next of healths) {
+        health = next;
+        await service.poll();
+      }
+    };
+  }
+
+  const WEB = 'container:app-a/web:unhealthy';
+
+  it('keeps the alert open through a restart that is still starting', async () => {
+    const harness = pollHarness(0, { successesBeforeResolve: 3 });
+    const poll = webThrough(harness);
+
+    await poll('unhealthy', 'unhealthy');
+    expect(harness.raised.map((a) => a.fingerprint)).toEqual([WEB]);
+
+    // The 2026-11-13 outage: a restart reported `starting`, the alert announced "healthy again",
+    // and the database the container could not reach was still unreachable.
+    await poll('starting', 'starting', 'starting');
+    expect(harness.resolved).not.toContain(WEB);
+
+    // Failing again after the restart is the same incident still going, so it raises on the
+    // first bad poll instead of riding out failuresBeforeAlert a second time.
+    await poll('unhealthy');
+    expect(harness.raised.map((a) => a.fingerprint)).toEqual([WEB, WEB]);
+  });
+
+  it('resolves only after successesBeforeResolve healthy polls in a row', async () => {
+    const harness = pollHarness(0, { successesBeforeResolve: 3 });
+    const poll = webThrough(harness);
+
+    await poll('unhealthy', 'unhealthy', 'healthy', 'healthy', 'unhealthy', 'healthy', 'healthy');
+    expect(harness.resolved).not.toContain(WEB);
+
+    // `starting` in between neither counts nor breaks the run.
+    await poll('starting', 'healthy');
+    expect(harness.resolved.filter((fingerprint) => fingerprint === WEB)).toEqual([WEB]);
+  });
+
+  it('raises unhealthy as critical on a container a failover record points at', async () => {
+    const served = pollHarness(0, { failoverContainers: ['web'] });
+    await webThrough(served)('unhealthy', 'unhealthy');
+    expect(served.raised.map((a) => a.severity)).toEqual(['critical']);
+
+    // Anywhere else a running-but-unhealthy container is still a warning.
+    const other = pollHarness(0, { failoverContainers: ['api'] });
+    await webThrough(other)('unhealthy', 'unhealthy');
+    expect(other.raised.map((a) => a.severity)).toEqual(['warning']);
   });
 });

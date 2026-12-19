@@ -176,6 +176,12 @@ export const dockerSchema = z
     exclude: z.array(z.string()).default([]),
     /** Consecutive bad polls required before alerting, to ride out restarts. */
     failuresBeforeAlert: z.number().int().min(1).default(2),
+    /**
+     * Consecutive healthy polls required before an alert resolves. A restarted container reports
+     * `starting` and may well fail again: announcing "healthy again" on the restart is how a fix
+     * that changed nothing reads as a fix (2026-11-13, an outage closed by its own notice).
+     */
+    successesBeforeResolve: z.number().int().min(1).default(4),
     /** A running container with no HEALTHCHECK counts as healthy. */
     treatNoHealthcheckAsOk: z.boolean().default(true),
   })

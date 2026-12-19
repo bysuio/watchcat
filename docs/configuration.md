@@ -250,10 +250,16 @@ for the first cron.
 | `include` | `['*']` | Container names, `*` glob |
 | `exclude` | `[]` | Wins over `include` |
 | `failuresBeforeAlert` | `2` | Consecutive bad polls before alerting |
+| `successesBeforeResolve` | `4` | Consecutive healthy polls before an open alert resolves |
 | `treatNoHealthcheckAsOk` | `true` | Set `false` to also flag containers with no `HEALTHCHECK` |
 
 A container is **not ok** when it is not running, or its `HEALTHCHECK` reports `unhealthy`.
-`starting` counts as fine.
+`starting` does not alert, but it does not resolve either: a restart that has not yet passed a
+health check has not shown it fixed anything, and the open alert stays open until
+`successesBeforeResolve` healthy polls in a row.
+
+Running but unhealthy is a **warning**, except on a container a [failover](#failover) record
+points at, where it is **critical** and repeats on the critical cooldown — users are seeing it.
 
 Containers are tracked by **name**, not id, so `docker compose up` replacing a container is not
 reported as one disappearing. A container that really does vanish raises an alert; use

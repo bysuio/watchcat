@@ -327,9 +327,11 @@ api:
 
 ## What leaves your network
 
-Only what you configure: HTTPS to Slack and/or Discord for notifications, a TLS handshake to
-each host in `ssl.targets`, and a request to each `hosts[].agentUrl` on your own network. There
-is no telemetry and no other outbound traffic. The agent itself makes no outbound connections
+Only what you configure: HTTPS to Slack and/or Discord for notifications (plus Discord's
+gateway WebSocket when `alerts.discordBot` is set, so button presses can reach watchcat), a TLS
+handshake to each host in `ssl.targets`, a request to each `hosts[].agentUrl` on your own
+network, and, only when `failover` is on, calls to the AWS Route53 API. There is no telemetry
+and no other outbound traffic. The agent itself makes no outbound connections
 at all — watchcat polls it, never the reverse.
 
 Alert messages contain hostnames, container names, mount points, disk sizes and request counts.

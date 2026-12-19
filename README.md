@@ -156,6 +156,18 @@ Both bounds are required together, the end day is included whole, and a range ma
 than 92 days. The dashboard sends instants rather than dates, so a day means the viewer's day
 whatever zone the server keeps.
 
+### Acting from Discord, and DNS failover — optional
+
+With a Discord bot in place of a webhook, each alert arrives with **Mute** buttons (and
+**Forget** for a container that is gone for good), and an incident's repeats collect in one
+thread that is cleaned up when it recovers.
+
+If a site has a standby server, watchcat can also move its DNS record in Route53 when the
+containers behind it stay down: `suggest` posts a **Switch to DR** button, `auto` switches and
+tells you. Switching back is always a person's call. Both are off by default; see
+[Discord buttons](docs/configuration.md#discord-buttons) and
+[failover](docs/configuration.md#failover).
+
 ## Quick start
 
 ```bash
@@ -326,8 +338,9 @@ WATCHCAT_BIND=0.0.0.0
 The Docker socket mount is effectively root on the host, even mounted `:ro`. A filtering
 socket-proxy alternative is documented in **[docs/security.md](docs/security.md)**.
 
-Nothing leaves your network except what you configure: HTTPS to Slack/Discord, and a TLS
-handshake to each host you list. No telemetry.
+Nothing leaves your network except what you configure: HTTPS to Slack/Discord, a TLS handshake
+to each host you list, and Route53 API calls if you turn on DNS failover. No telemetry. The
+full list is in [docs/security.md](docs/security.md#what-leaves-your-network).
 
 ## Development
 
@@ -371,7 +384,8 @@ vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 ## Known limitations
 
 - No authentication on the dashboard or API.
-- Request counting reads a local nginx log, so it covers the server watchcat runs on only.
+- Request counting reads an access log file. Another server's log is reached only through
+  `watchcat-agent` on that server; there is no syslog or network log intake.
 - Resources on another machine need `watchcat-agent` there; a socket proxy cannot report them.
 - The agent speaks plain HTTP with a bearer token. Keep it on a network you trust, or put a TLS
   terminator in front.

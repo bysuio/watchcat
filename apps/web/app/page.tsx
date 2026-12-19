@@ -58,7 +58,10 @@ function Dashboard() {
   }, []);
 
   const { data: overview, error, updatedAt } = usePoll<Overview>('/api/overview', 10_000);
-  const { data: failover } = usePoll<FailoverStatus>('/api/failover', 15_000);
+  const { data: failover, refresh: refreshFailover } = usePoll<FailoverStatus>(
+    '/api/failover',
+    15_000,
+  );
   const roles = hostRoles(failover);
 
   return (
@@ -100,7 +103,7 @@ function Dashboard() {
           </p>
         ) : null}
         <StatTiles overview={overview} />
-        <FailoverPanel failover={failover} />
+        <FailoverPanel failover={failover} onMoved={refreshFailover} />
         <HostSwitcher roles={roles} selected={host} onSelect={chooseHost} />
         <CertTable host={host} roles={roles} />
         <ContainerGrid host={host} failover={failover} roles={roles} />

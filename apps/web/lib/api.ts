@@ -265,7 +265,8 @@ export function usePoll<T>(path: string, intervalMs = 10_000): PollResult<T> {
   return { data, error, updatedAt, refresh };
 }
 
-export async function post(path: string, body?: unknown): Promise<void> {
+/** Every POST route answers with a JSON object; callers that need nothing from it ignore it. */
+export async function post<T = unknown>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     method: 'POST',
     ...(body === undefined
@@ -273,6 +274,7 @@ export async function post(path: string, body?: unknown): Promise<void> {
       : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+  return (await response.json()) as T;
 }
 
 export async function del(path: string): Promise<void> {

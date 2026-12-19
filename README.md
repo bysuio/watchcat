@@ -343,19 +343,19 @@ pnpm lint
 Requires Node 20+ and pnpm 10. The API is ESM-only (NestJS 12), so relative imports carry `.js`
 extensions.
 
-| Command      | What it does                                       |
-| ------------ | -------------------------------------------------- |
-| `pnpm dev`   | Both apps in watch mode                            |
-| `pnpm test`  | API unit tests (vitest)                            |
-| `pnpm lint`  | eslint + prettier on the API, biome on the web app |
-| `pnpm build` | Production build of both                           |
+| Command      | What it does                                                          |
+| ------------ | --------------------------------------------------------------------- |
+| `pnpm dev`   | Both apps in watch mode                                               |
+| `pnpm test`  | Unit tests for every package (vitest)                                 |
+| `pnpm lint`  | eslint + prettier on the API, biome on the web app, `tsc` on the rest |
+| `pnpm build` | Production build of every package                                     |
 
 ### Deploying
 
 Two scripts, because the two halves go to different machines:
 
 ```bash
-./web-build.sh oracle          # api + dashboard -> the watchcat server
+./web-build.sh my-server       # api + dashboard -> the watchcat server
 ./agent-build.sh app-a app-b   # the agent -> every watched host
 ```
 
@@ -365,22 +365,8 @@ never build and no registry is needed. Once the agent image is published, watche
 
 ## Contributing
 
-Issues and pull requests are welcome. A few things that make review quick:
-
-- **Keep the diff to one concern.** A bug fix and a refactor in one PR takes three times as long
-  to review.
-- **A bug fix needs a test that fails without it.** The traffic aggregator in particular has had
-  several subtle regressions; `apps/api/src/traffic/traffic.service.spec.ts` is where they get
-  pinned down.
-- **Run `pnpm lint && pnpm test` before pushing.**
-- **Behaviour changes need a docs change.** `docs/configuration.md` is the reference; the
-  README is the tour.
-
-Good first issues: additional notifier channels (Telegram, generic webhook, SMTP), a
-`docker-compose.override.yml` example for the socket-proxy setup, and trimming the API image
-(the Prisma CLI pulls in \~110 MB of Studio dependencies that only the migration step needs).
-
-<br />
+Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md). To report a
+vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
 ## Known limitations
 

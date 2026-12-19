@@ -13,12 +13,12 @@
 #   ./web-build.sh tk --dry-run      show what rsync would change, touch nothing
 #
 # The target is the first argument — anything `ssh` accepts, so an ~/.ssh/config alias or
-# user@host. It falls back to WATCHCAT_HOST, then to `oracle`. WATCHCAT_DIR (default: watchcat)
+# user@host. It falls back to WATCHCAT_HOST; with neither it stops. WATCHCAT_DIR (default: watchcat)
 # is the directory on the remote home. The remote .env is never touched: secrets live on the
 # server only. watchcat.yml IS synced, because it is edited here.
 set -euo pipefail
 
-HOST="${WATCHCAT_HOST:-oracle}"
+HOST="${WATCHCAT_HOST:-}"
 DIR="${WATCHCAT_DIR:-watchcat}"
 IMAGES="watchcat-api:latest watchcat-web:latest"
 BUILD=1
@@ -45,6 +45,12 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [ -z "$HOST" ]; then
+  echo "usage: ./web-build.sh <ssh-target> [--skip-build | --sync-only | --dry-run]" >&2
+  echo "   or: WATCHCAT_HOST=<ssh-target> ./web-build.sh" >&2
+  exit 2
+fi
 
 cd "$(dirname "$0")"
 

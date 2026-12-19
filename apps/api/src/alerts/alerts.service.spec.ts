@@ -17,6 +17,7 @@ interface Row {
   notifiedAt: Date | null;
   resolvedAt: Date | null;
   mutedUntil: Date | null;
+  threadId?: string | null;
 }
 
 /** Just enough of `prisma.alert` for the service: an array with the four query shapes it uses. */
@@ -486,5 +487,74 @@ describe('AlertsService delivery, for channels that offer buttons', () => {
       // A recovery notice has nothing left to act on.
       [undefined, undefined],
     ]);
+  });
+});
+
+describe('AlertsService delivery, for a channel that keeps a thread per incident', () => {
+  it.each(['normal', 'muted', 'disabled'])(
+    'attempts deletion once after resolution with %s recovery',
+    async (mode) => {
+      const { service, rows } = makeService({ notifyRecovery: mode !== 'disabled' });
+      const events: string[] = [];
+      const send = async (notice: Notification) => {
+        events.push(notice.severity);
+        return { threadId: 'thread-1' };
+      };
+      const deleteThread = async (id: string) => {
+        events.push(`delete ${id}`);
+        throw new Error('missing permission');
+      };
+      (service as unknown as { notifiers: unknown[] }).notifiers = [
+        { name: 'fake', send, deleteThread },
+      ];
+
+      await service.raise(input);
+      if (mode === 'muted') await service.mute(rows[0].id, 60);
+      await service.resolve(input.fingerprint);
+      await service.resolve(input.fingerprint);
+      expect(rows[0].resolvedAt).not.toBeNull();
+      expect(events).toEqual([
+        'warning',
+        ...(mode === 'normal' ? ['info'] : []),
+        'delete thread-1',
+      ]);
+    },
+  );
+
+  it('retains the thread when only the other channel delivered a repeat', async () => {
+    const { service, rows } = makeService();
+    const bot = vi
+      .fn()
+      .mockResolvedValueOnce({ threadId: 'thread-1' })
+      .mockRejectedValueOnce(new Error('down'));
+    (service as unknown as { notifiers: unknown[] }).notifiers = [
+      { name: 'discord', send: bot },
+      { name: 'slack', send: async () => {} },
+    ];
+    await service.raise(input);
+    await service.raise({ ...input, state: 'd7' });
+    expect(rows[0].threadId).toBe('thread-1');
+  });
+
+  it('passes the original thread id to the notifier for repeats and recovery', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 10, 13, 9, 0, 0));
+    const { service, rows } = makeService();
+    const sent: Notification[] = [];
+    const send = vi.fn(async (notification: Notification) => {
+      sent.push(notification);
+      return { threadId: notification.threadId ?? 'thread-1' };
+    });
+    (service as unknown as { notifiers: unknown[] }).notifiers = [{ name: 'fake', send }];
+    const outage = { ...input, severity: 'critical' as const };
+
+    await service.raise(outage);
+    vi.advanceTimersByTime(30 * 60_000);
+    await service.raise(outage);
+    await service.resolve(outage.fingerprint);
+
+    expect(rows[0].threadId).toBe('thread-1');
+    expect(sent.map((n) => n.threadId)).toEqual([undefined, 'thread-1', 'thread-1']);
+    vi.useRealTimers();
   });
 });

@@ -94,7 +94,7 @@ a warning in the log.
 | `discord.webhookUrl` | — | Discord channel webhook URL |
 | `discordBot.token` | — | Bot token, in place of `discord.webhookUrl`. Alerts then carry **Mute** and **Forget** buttons — see [Discord buttons](#discord-buttons). |
 | `discordBot.channelId` | — | Channel the bot posts to, as a **quoted** string |
-| `discordBot.allowedUserIds` | — | Users whose button presses act, as quoted strings. Required. |
+| `discordBot.allowedUserIds` | — | Users whose button presses act, as quoted strings. Required. They are also the users mentioned in an incident's thread — see [Discord buttons](#discord-buttons). |
 | `cooldownMinutes.critical` | `30` | Minimum gap before a still-firing **critical** is announced again. `0` announces once only. |
 | `cooldownMinutes.warning` | `4320` | Same, for **warnings** — every three days. |
 | `notifyRecovery` | `true` | Send a follow-up when something recovers |
@@ -170,6 +170,19 @@ With `discordBot` instead of `discord`, every alert arrives with **Mute 1h / 8h 
 container that has disappeared also gets **Forget**. They do what the same buttons in the
 dashboard do. Recovery notices carry none, since there is nothing left to act on.
 
+The first notice opens a thread on the channel message. Repeats and escalations go into
+that thread and mention `allowedUserIds`. If posting to the thread fails, the
+bot posts in the channel. It opens a replacement only if Discord reports the thread missing
+and the incident is still active.
+
+On recovery the bot posts the recovery notice in the parent channel, then tries to
+**permanently delete the thread and all replies**, including messages from people.
+Muting the alert or turning off `notifyRecovery` suppresses the notice only. The bot still
+deletes its thread. The original channel message and dashboard history remain.
+
+Discord also archives new threads after one hour of inactivity, even if the alert is still
+open. The next message in the thread reopens it. Existing threads keep their original timer.
+
 The bot keeps one outgoing connection to Discord and button presses arrive over it, so watchcat
 still opens no port and the dashboard can stay on loopback. Only the users in `allowedUserIds`
 can act; anyone else who presses gets a reply only they can see, and nothing changes.
@@ -180,7 +193,9 @@ Setting it up:
    **Reset Token**, and put the token in the server's `.env` as `DISCORD_BOT_TOKEN`.
    No privileged intents are needed; leave them all off.
 2. **OAuth2** → **URL Generator**: scope `bot`, permissions **Send Messages**, **Embed Links**,
-   **View Channel**. Open the URL and add the bot to your server.
+   **View Channel**, **Create Public Threads**, **Send Messages in Threads**. Open the URL and add
+   the bot to your server. Grant **Manage Threads** in the alert channel so the bot can delete
+   its threads on recovery. A failed deletion leaves the thread in Discord and logs a warning.
 3. Discord settings → **Advanced** → **Developer Mode** on. Then right-click the channel →
    **Copy Channel ID**, and your own name → **Copy User ID**.
 4. In `watchcat.yml`, replace `discord:` with:

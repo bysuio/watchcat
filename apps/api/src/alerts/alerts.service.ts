@@ -8,7 +8,7 @@ import {
 import type { Alert, Prisma } from '../generated/prisma/client.js';
 import { WatchcatConfigService } from '../config/config.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { AlertInput, AlertSeverity, Notification, Notifier } from './alert.types.js';
+import type { AlertInput, AlertSeverity, Delivery, Notification, Notifier } from './alert.types.js';
 import { DiscordBotNotifier } from './notifiers/discord-bot.notifier.js';
 import { DiscordNotifier } from './notifiers/discord.notifier.js';
 import { SlackNotifier } from './notifiers/slack.notifier.js';
@@ -49,7 +49,10 @@ export class AlertsService {
     if (slack) this.notifiers.push(new SlackNotifier(slack.webhookUrl));
     if (discord) this.notifiers.push(new DiscordNotifier(discord.webhookUrl));
     if (discordBot) {
-      this.notifiers.push(new DiscordBotNotifier(discordBot.token, discordBot.channelId));
+      // The people who may act on an alert are the ones a repeat in its thread has to reach.
+      this.notifiers.push(
+        new DiscordBotNotifier(discordBot.token, discordBot.channelId, discordBot.allowedUserIds),
+      );
     }
 
     if (this.notifiers.length === 0) {
@@ -66,6 +69,13 @@ export class AlertsService {
     return this.notifiers.map((n) => n.name);
   }
 
+  findOpen(fingerprint: string): Promise<Alert | null> {
+    return this.prisma.alert.findFirst({
+      where: { fingerprint, resolvedAt: null },
+      orderBy: { id: 'desc' },
+    });
+  }
+
   /**
    * Records that a condition is firing, and notifies if this is news.
    *
@@ -75,10 +85,7 @@ export class AlertsService {
    * current, and so does everything at all while the incident is muted.
    */
   async raise(input: AlertInput): Promise<void> {
-    const existing = await this.prisma.alert.findFirst({
-      where: { fingerprint: input.fingerprint, resolvedAt: null },
-      orderBy: { id: 'desc' },
-    });
+    const existing = await this.findOpen(input.fingerprint);
 
     if (!existing) {
       const created = await this.prisma.alert.create({
@@ -170,10 +177,7 @@ export class AlertsService {
 
   /** Marks a condition as no longer firing, and sends a recovery notice if it was announced. */
   async resolve(fingerprint: string, recoveryMessage?: string): Promise<void> {
-    const existing = await this.prisma.alert.findFirst({
-      where: { fingerprint, resolvedAt: null },
-      orderBy: { id: 'desc' },
-    });
+    const existing = await this.findOpen(fingerprint);
     if (!existing) return;
 
     await this.prisma.alert.updateMany({
@@ -189,7 +193,19 @@ export class AlertsService {
         title: `Resolved: ${existing.title}`,
         message: recoveryMessage ?? 'Back to normal.',
         at: new Date(),
+        threadId: existing.threadId ?? undefined,
       });
+    }
+
+    // Muting controls announcements only. The thread still belongs to the resolved incident.
+    if (existing.threadId) {
+      for (const notifier of this.notifiers) {
+        try {
+          await notifier.deleteThread?.(existing.threadId);
+        } catch (error) {
+          this.logger.warn(`Could not delete thread ${existing.threadId}: ${String(error)}`);
+        }
+      }
     }
   }
 
@@ -258,7 +274,7 @@ export class AlertsService {
   }
 
   private async deliver(alert: Alert): Promise<void> {
-    const delivered = await this.send({
+    const { delivered, threadId } = await this.send({
       severity: alert.severity as AlertSeverity,
       kind: alert.kind as Notification['kind'],
       targetKey: alert.targetKey,
@@ -268,28 +284,35 @@ export class AlertsService {
       alertId: alert.id,
       forgettable: alert.kind === 'container' && alert.state === 'missing',
       failover: failoverButton(alert),
+      threadId: alert.threadId ?? undefined,
     });
 
     if (delivered) {
       await this.prisma.alert.update({
         where: { id: alert.id },
-        data: { notifiedAt: new Date() },
+        // A successful Slack delivery says nothing about whether the Discord thread still exists.
+        data: { notifiedAt: new Date(), threadId: threadId ?? alert.threadId },
       });
     }
   }
 
-  /** Returns true when at least one channel accepted the message (or none are configured). */
-  private async send(notification: Notification): Promise<boolean> {
-    if (this.notifiers.length === 0) return true;
+  /**
+   * `delivered` is true when at least one channel accepted the message (or none are configured);
+   * `threadId` is the thread the incident now lives in, when a channel keeps one.
+   */
+  private async send(notification: Notification): Promise<{ delivered: boolean } & Delivery> {
+    if (this.notifiers.length === 0) return { delivered: true };
 
     const results = await Promise.allSettled(
       this.notifiers.map((notifier) => notifier.send(notification)),
     );
 
     let anySucceeded = false;
+    let threadId: string | undefined;
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') {
         anySucceeded = true;
+        threadId ??= result.value?.threadId;
       } else {
         this.logger.error(
           `${this.notifiers[index].name} delivery failed: ${String(result.reason)}`,
@@ -297,6 +320,6 @@ export class AlertsService {
       }
     });
 
-    return anySucceeded;
+    return { delivered: anySucceeded, threadId };
   }
 }

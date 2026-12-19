@@ -30,11 +30,19 @@ export interface Notification {
   forgettable?: boolean;
   /** A failover alert's own button: switch the record to DR, or point it back. */
   failover?: 'switch' | 'failBack';
+  /** The thread an earlier notice for this incident opened. Only the Discord bot keeps one. */
+  threadId?: string;
+}
+
+/** What a channel hands back about a delivery, for the next notice of the same incident. */
+export interface Delivery {
+  threadId?: string;
 }
 
 export interface Notifier {
   readonly name: string;
-  send(notification: Notification): Promise<void>;
+  send(notification: Notification): Promise<Delivery | void>;
+  deleteThread?(threadId: string): Promise<void>;
 }
 
 export const SEVERITY_STYLE: Record<

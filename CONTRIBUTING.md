@@ -26,11 +26,6 @@ pnpm dev     # api on :4000, dashboard on :3000
 Node 20+ and pnpm 10 are required. The API is ESM-only (NestJS 12), so relative imports carry
 `.js` extensions. The web app uses biome; the API uses eslint and prettier.
 
-## Design decisions
-
-Larger choices are recorded in [docs/decisions](docs/decisions). If a change reverses one of
-them, say so in the pull request and update or supersede the record.
-
 ## Security issues
 
 Please do not open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).

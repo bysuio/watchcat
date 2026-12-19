@@ -81,7 +81,7 @@ read-only endpoint — it replaces the Docker socket proxy rather than joining i
 # on the watched host
 services:
   watchcat-agent:
-    image: ghcr.io/your-org/watchcat-agent:latest
+    image: ghcr.io/bysuio/watchcat-agent:latest
     environment:
       WATCHCAT_AGENT_TOKEN: ${WATCHCAT_AGENT_TOKEN}
     ports:
@@ -112,8 +112,7 @@ that can start, stop or exec into anything, and it refuses to start without a to
 Host resources for the machine watchcat itself runs on need no agent: `/proc` is already the
 host's. A bare Docker daemon or socket proxy (`url:` instead of `agentUrl:`) still works and
 still reports containers, but it can never report resources — the Docker API has no endpoint
-for filesystem usage or host CPU. The reasoning is in
-[docs/decisions/0002-host-agent.md](docs/decisions/0002-host-agent.md).
+for filesystem usage or host CPU.
 
 ### Request counts per container
 
@@ -171,7 +170,7 @@ tells you. Switching back is always a person's call. Both are off by default; se
 ## Quick start
 
 ```bash
-git clone https://github.com/your-org/watchcat.git
+git clone https://github.com/bysuio/watchcat.git
 cd watchcat
 
 cp watchcat.example.yml watchcat.yml   # what to watch

@@ -30,7 +30,7 @@ interface HostCursor {
  *
  * The agent hands over bytes and nothing else — parsing, target matching and alerting all stay
  * on this side, which is what lets one agent serve nginx, Apache or anything else that appends
- * to a file (docs/decisions/0003-agent-access-logs.md).
+ * to a file.
  */
 export class AgentLogSource {
   private readonly logger = new Logger(AgentLogSource.name);

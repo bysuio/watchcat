@@ -45,8 +45,7 @@ hosts:
 **Only an agent can report CPU, memory and disk.** The Docker API has no endpoint for
 filesystem usage or host CPU at all — `/info` gives total memory and core count, `/system/df`
 gives Docker's own consumption, and neither is what fills up. A host reached over `url` shows
-containers and nothing else. The reasoning is in
-[decisions/0002-host-agent.md](./decisions/0002-host-agent.md).
+containers and nothing else.
 
 Each host is polled independently: one being unreachable raises its own alert and does not stop
 the others.
@@ -407,8 +406,7 @@ matches to targets, buckets and alerts on:
 | An agent | `WATCHCAT_AGENT_ACCESS_LOG` on that host | nginx runs on a machine watchcat watches |
 
 **Do not run both against the same log.** Every request would be counted twice. Set
-`accessLogPath: ''` to turn the local tailer off once the log arrives from an agent
-([decisions/0003](./decisions/0003-agent-access-logs.md)).
+`accessLogPath: ''` to turn the local tailer off once the log arrives from an agent.
 
 Lines are counted per host: each agent's log is stored under its `hosts[].name` (the local tailer
 under none), so the dashboard can show one machine's traffic. Alert rules still judge a target's
@@ -454,7 +452,7 @@ once per bucket, after that minute is over.
 ## `failover`
 
 Moves a DNS record in Route53 to a standby (DR) server when a container behind it stays down.
-Off by default. Why it works this way: [0006](decisions/0006-dns-failover.md).
+Off by default.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -494,8 +492,8 @@ What counts as down, and what does not:
   one place, so that might as well be the path between the two. With it, a second clock runs, and
   every record on the host that has a `drHost` moves once it has run that long without one answer.
   DR answering healthy is what rules out watchcat's own side being cut off; a record without
-  `drHost` never moves on silence. Keep it well above the drops a flaky link makes (0005 saw up to
-  a minute); `300` is a fair start.
+  `drHost` never moves on silence. Keep it well above the drops a flaky link makes (a minute is
+  not unusual); `300` is a fair start.
 - **Never automatic:** switching back. The DR alert carries **Fail back**, which works only while
   the latest poll shows every listed container healthy. Until then the record stays on DR.
 

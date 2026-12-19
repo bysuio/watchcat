@@ -40,8 +40,7 @@ server {
 run one or the other, not both.
 
 It is the *only* way to see CPU, memory and disk on a machine watchcat does not run on — those
-numbers exist only inside that host's kernel, and no Docker or network protocol exposes them
-(see [decisions/0002-host-agent.md](./decisions/0002-host-agent.md)).
+numbers exist only inside that host's kernel, and no Docker or network protocol exposes them.
 
 ### What it exposes
 
@@ -79,7 +78,7 @@ openssl rand -hex 32
 # on the watched host
 services:
   watchcat-agent:
-    image: ghcr.io/your-org/watchcat-agent:latest
+    image: ghcr.io/bysuio/watchcat-agent:latest
     container_name: watchcat-agent
     restart: unless-stopped
     environment:

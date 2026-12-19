@@ -3,7 +3,7 @@
 # watchcat-agent: the one process a watched host runs.
 #
 # Reports container health and host resources over a single read-only endpoint, replacing both
-# a Docker socket proxy and a metrics exporter (docs/decisions/0002-host-agent.md).
+# a Docker socket proxy and a metrics exporter.
 #
 # Build context is the repository root:
 #   docker build -f apps/agent/Dockerfile -t watchcat-agent .

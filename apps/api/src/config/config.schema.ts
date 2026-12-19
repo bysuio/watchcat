@@ -119,7 +119,7 @@ export const sslSchema = z
  *
  * `agentUrl` points at a watchcat-agent, which reports containers *and* host resources over one
  * connection. `url` points at a bare Docker daemon or socket proxy, which can only ever report
- * containers — the Docker API exposes no filesystem or CPU usage (docs/decisions/0002). Neither
+ * containers — the Docker API exposes no filesystem or CPU usage. Neither
  * means "this machine", read directly.
  */
 const hostEntry = z
@@ -301,8 +301,7 @@ const failoverTarget = z.object({
 });
 
 /**
- * Moving a DNS record to a standby server when a container on the main one goes down
- * (docs/decisions/0006-dns-failover.md).
+ * Moving a DNS record to a standby server when a container on the main one goes down.
  *
  * A container the agent *reports* as down counts after `downForSeconds`. A host watchcat cannot
  * reach counts only with `unreachableForSeconds`, and only while DR answers: the path between

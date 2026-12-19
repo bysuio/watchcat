@@ -4,7 +4,7 @@
 # For watchcat itself — the api and the dashboard — use ./web-build.sh.
 #
 # The agent is the only thing a watched host runs: it reports container health, CPU, memory,
-# disk and the access log over two read-only routes (docs/decisions/0002-host-agent.md).
+# disk and the access log over two read-only routes.
 #
 #   ./agent-build.sh tk                    build for tk's architecture, ship, restart
 #   ./agent-build.sh tk app-b app-c        several hosts in one go

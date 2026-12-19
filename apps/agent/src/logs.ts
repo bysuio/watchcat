@@ -43,7 +43,7 @@ export function splitCompleteLines(buffer: Buffer): { lines: string[]; consumed:
  *
  * The agent never looks inside a line. Which web server wrote it, and in what format, is the
  * watchcat server's problem — that is what keeps one agent working for nginx, Apache, or
- * anything else that appends to a file (docs/decisions/0003-agent-access-logs.md).
+ * anything else that appends to a file.
  */
 export async function readLogChunk(
   path: string,

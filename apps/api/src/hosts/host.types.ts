@@ -2,7 +2,7 @@
  * How watchcat reaches one machine.
  *
  * `agent` is the only transport that can report host resources: the Docker API exposes no
- * filesystem usage and no host CPU figure at all (docs/decisions/0002-host-agent.md).
+ * filesystem usage and no host CPU figure at all.
  */
 export type HostTransport =
   | { kind: 'agent'; agentUrl: string; token: string | null }

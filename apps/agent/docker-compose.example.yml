@@ -18,7 +18,7 @@ services:
   watchcat-agent:
     # Published for linux/amd64 and linux/arm64. To run your own build instead, `docker build
     # -f apps/agent/Dockerfile -t watchcat-agent .` and put `watchcat-agent` here.
-    image: ghcr.io/your-org/watchcat-agent:latest
+    image: ghcr.io/bysuio/watchcat-agent:latest
     container_name: watchcat-agent
     restart: unless-stopped
     logging:

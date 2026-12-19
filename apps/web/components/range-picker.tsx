@@ -51,6 +51,7 @@ export function RangePicker({
     if (!range) return;
     const length = dayCount(range);
     const shifted = shiftDays(range.to, days);
+    // biome-ignore lint/complexity/useMathMinMax: these are YYYY-MM-DD strings; Math.min would return NaN.
     const to = shifted > max ? max : shifted;
     onChange(normalizeRange({ from: shiftDays(to, -(length - 1)), to }));
   }

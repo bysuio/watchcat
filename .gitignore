@@ -12,3 +12,5 @@ data/
 apps/api/src/generated/
 *.db-journal
 .DS_Store
+*.swp
+*.swo

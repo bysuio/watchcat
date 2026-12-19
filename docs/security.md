@@ -313,7 +313,7 @@ that server for anyone who can reach the port.
 
 ## Running as root
 
-The API container runs as root so it can read the Docker socket and nginx's log directory
+The dashboard container runs as the unprivileged `node` user. The API container runs as root so it can read the Docker socket and nginx's log directory
 without baking your host's `docker` and `adm` group ids into the image. If you would rather it
 did not, add the numeric gids from your host:
 

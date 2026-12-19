@@ -23,8 +23,12 @@ WORKDIR /app
 
 # `output: standalone` emits a server bundling only the modules actually imported, so no
 # node_modules install is needed here. In a workspace the server lands under apps/web/.
-COPY --from=builder /repo/apps/web/.next/standalone/ ./
-COPY --from=builder /repo/apps/web/.next/static ./apps/web/.next/static
+COPY --from=builder --chown=node:node /repo/apps/web/.next/standalone/ ./
+COPY --from=builder --chown=node:node /repo/apps/web/.next/static ./apps/web/.next/static
+
+# The dashboard only proxies to the api: it needs no socket, no host mount and no root. `node`
+# ships with the base image; owning the tree lets Next write its runtime cache under .next.
+USER node
 
 EXPOSE 3000
 

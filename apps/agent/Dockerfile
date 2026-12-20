@@ -12,7 +12,7 @@
 # so musl costs nothing here, and it takes the image from 369 MB to 251 MB (78 MB to 58 MB on
 # the wire). The api cannot follow: better-sqlite3 ships glibc prebuilds and would compile from
 # source on musl. This one is copied to every watched host, so its size is the one that matters.
-FROM node:22-alpine AS base
+FROM node:25-alpine AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
 RUN corepack enable
 WORKDIR /repo

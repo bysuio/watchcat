@@ -2,7 +2,7 @@
 #
 # Build context is the repository root (see docker-compose.yml).
 
-FROM node:22-bookworm-slim AS base
+FROM node:25-bookworm-slim AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
 RUN corepack enable
 WORKDIR /repo
